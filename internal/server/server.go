@@ -12,7 +12,8 @@ import (
 // History API rate limit per client IP. A player's page fetches once when
 // the panel opens and once per finished round, so this leaves room for a
 // whole household (or a test suite) behind one address, while making it
-// slow to probe room codes: all 4-letter codes would take about two days.
+// slow to probe room codes: all 24^4 generated 4-letter codes would take
+// one client (an IPv4 address or IPv6 /64) about 9 hours.
 const (
 	historyRate  = 10 // requests per second
 	historyBurst = 50 // requests

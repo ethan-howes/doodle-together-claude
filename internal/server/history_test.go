@@ -102,19 +102,67 @@ func TestHistoryAPIRejectsBadInput(t *testing.T) {
 }
 
 func TestHistoryAPIRateLimited(t *testing.T) {
-	ts := historyServer(t, history.NewMemory(history.Options{}))
-	limited := 0
-	for range historyBurst + 20 {
-		resp, _ := get(t, ts.URL+"/api/rooms/ABCD/history")
-		if resp.StatusCode == http.StatusTooManyRequests {
-			limited++
-			if resp.Header.Get("Retry-After") == "" {
-				t.Fatal("429 without Retry-After")
-			}
+	// A slow limiter, so the result doesn't depend on how fast requests run.
+	h := historyHandler(history.NewMemory(history.Options{}), newIPLimiter(0.001, 3))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/rooms/{code}/history", h)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	for i := range 3 {
+		if resp, _ := get(t, ts.URL+"/api/rooms/ABCD/history"); resp.StatusCode != 200 {
+			t.Fatalf("request %d: %d", i+1, resp.StatusCode)
 		}
 	}
-	if limited == 0 {
-		t.Fatal("never rate limited")
+	resp, body := get(t, ts.URL+"/api/rooms/ABCD/history")
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" ||
+		resp.Header.Get("Content-Type") != "application/json; charset=utf-8" || !strings.Contains(body, `"error"`) {
+		t.Fatalf("4th request: %d %v %s", resp.StatusCode, resp.Header, body)
+	}
+	// Bad requests spend tokens too (no free probing).
+	if resp, _ := get(t, ts.URL+"/api/rooms/!!/history"); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("bad request while limited: %d", resp.StatusCode)
+	}
+}
+
+func TestClientIPKeys(t *testing.T) {
+	key := func(remote string) string {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		r.Header.Set("X-Forwarded-For", "1.2.3.4") // ignored
+		return clientIP(r)
+	}
+	for remote, want := range map[string]string{
+		"203.0.113.7:5555":           "203.0.113.7",
+		"[::ffff:203.0.113.7]:5555":  "203.0.113.7", // IPv4-mapped
+		"[2001:db8:1:2:aaaa::1]:443": "2001:db8:1:2::/64",
+		"[2001:db8:1:2:ffff::9]:443": "2001:db8:1:2::/64", // same /64, same key
+		"[fe80::1%eth0]:80":          "fe80::/64",
+		"not-an-address":             "not-an-address",
+	} {
+		if got := key(remote); got != want {
+			t.Errorf("clientIP(%s) = %q, want %q", remote, got, want)
+		}
+	}
+}
+
+func TestIPLimiterCap(t *testing.T) {
+	l := newIPLimiter(1, 2)
+	l.maxKeys = 3
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, k := range []string{"a", "b", "c"} {
+		if !l.allow(k, now) {
+			t.Fatalf("%s refused", k)
+		}
+	}
+	if l.allow("d", now) {
+		t.Fatal("new key accepted past the cap")
+	}
+	if !l.allow("a", now) {
+		t.Fatal("known key refused at the cap")
+	}
+	// Once old buckets have expired, there is room again.
+	if !l.allow("d", now.Add(time.Minute)) || len(l.buckets) > 3 {
+		t.Fatalf("after expiry: buckets %v", l.buckets)
 	}
 }
 

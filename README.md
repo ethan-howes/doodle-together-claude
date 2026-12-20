@@ -44,6 +44,13 @@ curl 'http://localhost:8080/api/rooms/ABCD/history?limit=1'
 
 `outcome` is `win`, `loss` (time ran out) or `aborted`. `winner` is omitted unless the outcome is `win`, and `points` and `artists` are always arrays.
 
+Player `id`s (`p1`, `p2`…) are only meaningful within one record: a room that is recreated (after a restart, or once it has been empty for 30s) numbers its players from `p1` again. Use the names.
+
+**Deploying:**
+- Give `-history-file` an absolute path in a directory only the server's user can write to (a relative path is resolved against the working directory). The server refuses a symlinked history file.
+- The API rate limit (10 requests/s, burst 50) is per client IPv4 address or IPv6 `/64`. It deliberately ignores `X-Forwarded-For`, which clients can forge, so behind a reverse proxy every player shares one limit. In that case, rate-limit `/api/` at the proxy instead.
+- Anyone who knows or guesses a room code can read its history (as anyone can join it), and a group that reuses an old code sees the earlier group's rounds. Pick a less guessable code for private games.
+
 The in-game **History** button (top bar) opens a panel that lists the room's rounds in the same order.
 
 ## Test it

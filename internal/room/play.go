@@ -242,14 +242,16 @@ func (r *Room) roundEnded(res *game.RoundResult) {
 }
 
 // historyRecord describes a finished round for the history store. Points
-// are listed highest first, then by name. Names come from the game while
-// the player is still in it, and otherwise from the round-start snapshot.
+// are listed highest first, then by name, then by ID. Names come from the
+// round-start snapshot, so they match the artists list; the live game is
+// only a fallback.
 func (r *Room) historyRecord(res *game.RoundResult) history.Record {
 	name := func(id string) string {
-		if p, ok := r.game.Player(id); ok {
-			return p.Name
+		if n, ok := r.roundNames[id]; ok {
+			return n
 		}
-		return r.roundNames[id]
+		p, _ := r.game.Player(id)
+		return p.Name
 	}
 	rec := history.Record{
 		Room:       r.Code,
@@ -269,10 +271,7 @@ func (r *Room) historyRecord(res *game.RoundResult) history.Record {
 		rec.Points = append(rec.Points, history.Award{ID: id, Name: name(id), Points: pts})
 	}
 	slices.SortFunc(rec.Points, func(a, b history.Award) int {
-		if c := cmp.Compare(b.Points, a.Points); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Name, b.Name)
+		return cmp.Or(cmp.Compare(b.Points, a.Points), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	return rec
 }

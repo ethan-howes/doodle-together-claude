@@ -2,6 +2,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -45,7 +46,7 @@ func names(ps []history.Person) []string {
 func playerName(tb table, c *tclient) string {
 	for i, x := range tb.all {
 		if x == c {
-			return "P" + string(rune('1'+i))
+			return fmt.Sprintf("P%d", i+1)
 		}
 	}
 	return ""
@@ -81,8 +82,8 @@ func TestHistoryRecordsWin(t *testing.T) {
 	if len(pts) != 3 || pts[g.id] != 100 || pts[tb.artists[0].id] != 50 || pts[tb.artists[1].id] != 50 {
 		t.Fatalf("points: %+v", rec.Points)
 	}
-	if rec.Points[0].ID != g.id {
-		t.Fatalf("points not sorted highest first: %+v", rec.Points)
+	if rec.Points[0].ID != g.id || rec.Points[1].Name > rec.Points[2].Name {
+		t.Fatalf("points not sorted (highest first, then by name): %+v", rec.Points)
 	}
 	if rec.EndedAt.Before(rec.StartedAt) || rec.DurationMs != rec.EndedAt.Sub(rec.StartedAt).Milliseconds() {
 		t.Fatalf("times: %v → %v (%dms)", rec.StartedAt, rec.EndedAt, rec.DurationMs)
@@ -219,4 +220,40 @@ func TestHistoryRecordedBeforeRoundOver(t *testing.T) {
 	if got := store.List("hord", 0); len(got) != 1 {
 		t.Fatalf("history at round_over: %d records, want 1", len(got))
 	}
+}
+
+// Players leaving after the round ended (during the results screen) don't
+// add or change records: the round already has its one record.
+func TestHistoryLeavingAfterRoundEnds(t *testing.T) {
+	store := history.NewMemory(history.Options{})
+	ts, _ := newTestServer(t, wordsCfg(room.Config{TickInterval: 10 * time.Millisecond, ReconnectGrace: 30 * time.Millisecond,
+		Intermission: time.Hour, History: store}, "zeppelin"))
+	tb := startRound(t, ts, "hleave", 3)
+	g := tb.guessers[0]
+	g.send(chat("zeppelin"))
+	g.waitFor(room.OutRoundOver)
+	before := roundsIn(t, store, "hleave", 1)[0]
+
+	// The winner and an artist leave for good during the intermission.
+	g.conn.CloseNow()
+	tb.artists[0].conn.CloseNow()
+	tb.artists[1].waitFor(room.OutSystem, func(m msg) bool { return m.str("kind") == "leave" })
+	tb.artists[1].waitFor(room.OutSystem, func(m msg) bool { return m.str("kind") == "leave" })
+
+	after := roundsIn(t, store, "hleave", 1)[0]
+	if after.Outcome != history.OutcomeWin || after.Winner == nil || after.Winner.Name != before.Winner.Name ||
+		len(after.Points) != 3 || len(after.Artists) != 2 {
+		t.Fatalf("record changed after players left:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+func TestHubDefaultsToMemoryHistory(t *testing.T) {
+	ts, hub := newTestServer(t, wordsCfg(room.Config{Intermission: time.Hour}, "zeppelin"))
+	if hub.History() == nil {
+		t.Fatal("no default history store")
+	}
+	tb := startRound(t, ts, "hdef", 3)
+	tb.guessers[0].send(chat("zeppelin"))
+	tb.guessers[0].waitFor(room.OutRoundOver)
+	roundsIn(t, hub.History(), "hdef", 1)
 }

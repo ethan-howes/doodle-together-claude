@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -72,24 +73,43 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-// clientIP is the connection's remote address (port removed). Proxy
-// headers such as X-Forwarded-For are deliberately ignored: a client can
-// set them to any value, so trusting them would let anyone dodge the
+// clientIP returns the rate-limit key for the connection's remote address:
+// the IPv4 address, or the /64 network of an IPv6 address (one host
+// typically controls a whole /64, so per-address limits would be trivial
+// to dodge by rotating addresses).
+//
+// Proxy headers such as X-Forwarded-For are deliberately ignored: a client
+// can set them to any value, so trusting them would let anyone dodge the
 // limit. The cost is that behind a reverse proxy all clients share one
-// limit.
+// limit (see README).
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is6() {
+		p, _ := addr.Prefix(64)
+		return p.String()
+	}
+	return addr.String()
 }
 
-// ipLimiter is a token bucket per client IP, safe for concurrent use.
-// Buckets idle long enough to have refilled are pruned, so memory stays
-// bounded by the number of recently active clients.
+// maxLimiterKeys caps how many clients the limiter tracks at once. Past it
+// (after pruning), new clients are refused until old buckets expire: under
+// a flood of distinct addresses, failing closed keeps memory bounded.
+const maxLimiterKeys = 100_000
+
+// ipLimiter is a token bucket per client key (see clientIP), safe for
+// concurrent use. Buckets idle long enough to have refilled are pruned, and
+// at most maxKeys are kept.
 type ipLimiter struct {
 	rate, burst float64
+	maxKeys     int
 
 	mu        sync.Mutex
 	buckets   map[string]*ipBucket
@@ -102,27 +122,26 @@ type ipBucket struct {
 }
 
 func newIPLimiter(rate, burst float64) *ipLimiter {
-	return &ipLimiter{rate: rate, burst: burst, buckets: map[string]*ipBucket{}}
+	return &ipLimiter{rate: rate, burst: burst, maxKeys: maxLimiterKeys, buckets: map[string]*ipBucket{}}
 }
 
-// allow spends one of ip's tokens and reports true, or reports false if
-// the bucket is empty. Each new IP starts with a full bucket.
-func (l *ipLimiter) allow(ip string, now time.Time) bool {
+// allow spends one of key's tokens and reports true, or reports false if
+// the bucket is empty. Each new key starts with a full bucket; when the
+// limiter is full, new keys are refused.
+func (l *ipLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	full := time.Duration(l.burst / l.rate * float64(time.Second)) // time to refill completely
-	if now.Sub(l.lastPrune) > full {
-		for k, b := range l.buckets {
-			if now.Sub(b.last) > full {
-				delete(l.buckets, k)
-			}
-		}
-		l.lastPrune = now
+	b, ok := l.buckets[key]
+	if !ok && (now.Sub(l.lastPrune) > full || len(l.buckets) >= l.maxKeys) {
+		l.prune(now, full)
 	}
-	b, ok := l.buckets[ip]
 	if !ok {
+		if len(l.buckets) >= l.maxKeys {
+			return false
+		}
 		b = &ipBucket{tokens: l.burst, last: now}
-		l.buckets[ip] = b
+		l.buckets[key] = b
 	}
 	b.tokens = min(l.burst, b.tokens+now.Sub(b.last).Seconds()*l.rate)
 	b.last = now
@@ -131,4 +150,19 @@ func (l *ipLimiter) allow(ip string, now time.Time) bool {
 	}
 	b.tokens--
 	return true
+}
+
+// prune forgets buckets idle for longer than full (they would have
+// refilled anyway). It runs at most once per full interval, so a flood of
+// new keys can't make every request sweep the map.
+func (l *ipLimiter) prune(now time.Time, full time.Duration) {
+	if now.Sub(l.lastPrune) <= full && !l.lastPrune.IsZero() {
+		return
+	}
+	for k, b := range l.buckets {
+		if now.Sub(b.last) > full {
+			delete(l.buckets, k)
+		}
+	}
+	l.lastPrune = now
 }

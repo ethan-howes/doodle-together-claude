@@ -70,7 +70,9 @@ func main() {
 	select {
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
-			store.Close()
+			if cerr := store.Close(); cerr != nil {
+				log.Printf("history: %v", cerr)
+			}
 			log.Fatal(err)
 		}
 		return
@@ -87,9 +89,12 @@ func main() {
 		log.Printf("http shutdown: %v", err)
 	}
 	if err := hub.Shutdown(sctx); err != nil {
-		log.Printf("room shutdown: %v", err)
+		// Some rooms are still running, so a round could still end; its
+		// record would then stay in memory only and be lost.
+		log.Printf("room shutdown: %v (rounds ending from now on may be missing from history)", err)
 	}
-	// Rooms are closed, so no more rounds can finish: flush history.
+	// Normally every room has closed by now, so no more rounds can
+	// finish: flush history.
 	if err := store.Close(); err != nil {
 		log.Printf("history: %v", err)
 	}
