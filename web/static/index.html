@@ -10,6 +10,7 @@
   <section id="join" class="screen">
     <form id="join-form" class="card">
       <h1>Doodle Together</h1>
+      <p class="tagline">Two artists, one canvas, everyone guesses.</p>
       <label>Your name <input id="join-name" maxlength="20" required autocomplete="nickname"></label>
       <label>Room code <input id="join-room" maxlength="12" placeholder="leave blank for a new room" autocomplete="off"></label>
       <button id="join-btn" type="submit">Join</button>
@@ -19,25 +20,47 @@
 
   <section id="game" class="screen hidden">
     <header class="topbar">
-      <span class="room">Room <b id="room-code"></b></span>
-      <span id="word" class="word"></span>
-      <span id="timer" class="timer"></span>
-      <button id="start-btn" type="button" class="hidden">Start game</button>
+      <span class="room">Room <b id="room-code"></b>
+        <button id="copy-link" type="button" class="link-btn" title="Copy invite link">Copy invite link</button>
+      </span>
+      <span id="word" class="word" aria-live="polite"></span>
+      <span id="timer" class="timer" aria-label="time left"></span>
       <span id="conn-status" class="status"></span>
     </header>
     <main class="layout">
       <aside class="panel players">
-        <h2>Players</h2>
+        <h2>Players <span id="round-label" class="muted"></span></h2>
         <ul id="player-list"></ul>
       </aside>
+
       <div class="stage">
         <div id="toolbar" class="toolbar hidden">
           <span class="swatches" id="swatches"></span>
           <label>Size <input id="width" type="range" min="1" max="40" value="4"></label>
-          <button id="clear-mine" type="button" title="Erase your own strokes">Clear mine</button>
+          <button id="clear-mine" type="button" title="Erase your own strokes (not your partner's)">Clear mine</button>
         </div>
-        <canvas id="board"></canvas>
+        <div class="canvas-wrap">
+          <canvas id="board"></canvas>
+          <div id="overlay" class="overlay hidden">
+            <div class="overlay-card">
+              <h2 id="overlay-title"></h2>
+              <p id="overlay-body"></p>
+              <ul id="overlay-points" class="points"></ul>
+              <button id="start-btn" type="button" class="hidden">Start game</button>
+              <p id="overlay-foot" class="muted"></p>
+            </div>
+          </div>
+        </div>
       </div>
+
+      <aside class="panel chat">
+        <h2>Chat</h2>
+        <ol id="messages" aria-live="polite"></ol>
+        <form id="chat-form">
+          <input id="chat-input" maxlength="200" autocomplete="off" placeholder="Chat…">
+          <button type="submit">Send</button>
+        </form>
+      </aside>
     </main>
   </section>
 

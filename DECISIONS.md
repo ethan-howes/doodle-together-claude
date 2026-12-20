@@ -40,3 +40,9 @@ Judgment calls I made while building autonomously, with the reasoning, so they c
 - **A guess that contains the word** ("is it a rocket?") counts as correct. The guesser clearly got it, and showing the line to others would leak the answer.
 - **Chat sent right at a phase boundary** is judged after the server settles the clock. A guess typed during one round but arriving after the next round has started is judged against the new round (and the sender's new role). That's rare, harmless, and avoids keeping stale rounds around.
 - **Chat cleaning:** whitespace of any kind becomes a plain space, and all other non-printable characters (control, zero-width, bidi overrides) are dropped. Max 200 characters.
+
+## Frontend / testing (M5)
+- **Browser end-to-end test** (`e2e/`, `make e2e`) drives three real headless Chrome instances through a round: join, start, both artists drawing at the same time, the guesser seeing both drawings, a correct guess, and the result and scores in every browser. It sits behind the `e2e` build tag so `make verify` doesn't require Chrome. It uses one Chrome process per player, because background tabs in a shared window get their input and rendering throttled.
+- **chromedp is pinned to v0.16.0** (test-only dependency). v0.17+ redesigned the API around generic `Action[T]`. The classic API is stable and well documented, and the dependency never ships in the binary.
+- **The display name is remembered** in `localStorage` for convenience. The room comes from the `?room=` invite link.
+- **White is the eraser.** Instead of a separate eraser tool, artists paint white (labelled "white (eraser)"). That keeps the stroke model add-only.

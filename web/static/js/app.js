@@ -1,28 +1,46 @@
+// Doodle Together client: connects to a room over WebSocket and renders
+// the game. The server is authoritative for everything; this file only
+// displays state and forwards input.
 import { Board, Pen } from "./board.js";
 
 const $ = (id) => document.getElementById(id);
-const COLORS = ["#000000", "#e53935", "#fb8c00", "#fdd835", "#43a047", "#1e88e5", "#8e24aa", "#6d4c41", "#ffffff"];
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const COLORS = ["#000000", "#5f6368", "#e53935", "#fb8c00", "#fdd835", "#43a047", "#00acc1", "#1e88e5", "#8e24aa", "#ec407a", "#6d4c41", "#ffffff"];
 
 const board = new Board($("board"));
 let ws = null;
 let me = "";
-const pen = new Pen(board, (m) => {
+let roomCode = "";
+let state = null; // last "state" message
+let players = new Map(); // id -> player view (for names in chat)
+let lastResult = null; // last "round_over" message
+
+const pen = new Pen(board, send);
+
+function send(m) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
-});
+}
 
 function randomCode() {
   const a = "ABCDEFGHJKLMNPQRSTUVWXYZ";
   return Array.from({ length: 4 }, () => a[Math.floor(Math.random() * a.length)]).join("");
 }
 
+// ---------- toolbar ----------
+
 function buildToolbar() {
   const box = $("swatches");
   for (const c of COLORS) {
-    const b = document.createElement("button");
+    const b = el("button", "swatch" + (c === pen.color ? " selected" : ""));
     b.type = "button";
-    b.className = "swatch" + (c === pen.color ? " selected" : "");
     b.style.background = c;
-    b.title = c;
+    b.title = c === "#ffffff" ? "white (eraser)" : c;
+    b.setAttribute("aria-label", b.title);
     b.onclick = () => {
       pen.color = c;
       box.querySelectorAll(".swatch").forEach((x) => x.classList.toggle("selected", x === b));
@@ -33,76 +51,170 @@ function buildToolbar() {
   $("clear-mine").onclick = () => pen.clearMine();
 }
 
-// Countdown: the server sends the remaining time; we interpolate locally.
+// ---------- countdown ----------
+
+// The server sends the remaining time; we interpolate locally, so clock
+// differences between server and browser don't matter.
 let deadline = 0;
 function setTimeLeft(ms) {
-  deadline = performance.now() + ms;
+  deadline = ms > 0 ? performance.now() + ms : 0;
+  renderTimer();
 }
-setInterval(() => {
-  const el = $("timer");
-  if (!deadline) return (el.textContent = "");
-  const s = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
-  el.textContent = `${s}s`;
-  el.classList.toggle("low", s <= 10);
-}, 200);
+function secondsLeft() {
+  return deadline ? Math.max(0, Math.ceil((deadline - performance.now()) / 1000)) : 0;
+}
+function renderTimer() {
+  const t = $("timer");
+  const playing = state && state.phase === "playing";
+  if (!playing || !deadline) {
+    t.textContent = "";
+  } else {
+    const s = secondsLeft();
+    t.textContent = `${s}s`;
+    t.classList.toggle("low", s <= 10);
+  }
+  if (state && state.phase === "round_over" && deadline) {
+    $("overlay-foot").textContent = `Next round in ${secondsLeft()}s…`;
+  }
+}
+setInterval(renderTimer, 200);
+
+// ---------- rendering ----------
+
+function myRole() {
+  const p = state && state.players.find((x) => x.id === me);
+  return p ? p.role : "";
+}
 
 function renderState(st) {
+  state = st;
+  players = new Map(st.players.map((p) => [p.id, p]));
   renderPlayers(st.players);
-  const word = $("word");
-  word.replaceChildren();
-  const label = document.createElement("span");
-  label.className = "label";
-  if (st.phase === "playing" && st.word) {
-    label.textContent = "Draw:";
-    word.append(label, st.word);
-  } else if (st.phase === "playing") {
-    label.textContent = "Guess:";
-    word.append(label, st.hint || "");
-  } else if (st.phase === "round_over") {
-    label.textContent = "The word was";
-    word.append(label, st.word || "");
-  } else {
-    word.textContent = st.canStart ? "Ready to start!" : `Waiting for players (${st.players.length}/${st.minPlayers})…`;
-  }
+  renderBanner(st);
+  renderOverlay(st);
+  $("round-label").textContent = st.round ? `round ${st.round}` : "";
   setTimeLeft(st.phase === "lobby" ? 0 : st.timeLeftMs);
-  if (st.phase === "lobby") deadline = 0;
-  const start = $("start-btn");
-  start.classList.toggle("hidden", st.phase !== "lobby");
-  start.disabled = !st.canStart;
-}
 
-function renderPlayers(players) {
-  const ul = $("player-list");
-  ul.replaceChildren();
-  for (const p of players) {
-    const li = document.createElement("li");
-    if (p.id === me) li.classList.add("me");
-    const name = document.createElement("span");
-    name.textContent = p.name + (p.id === me ? " (you)" : "");
-    const role = document.createElement("span");
-    role.className = "role " + p.role;
-    role.textContent = p.role || "waiting";
-    const score = document.createElement("span");
-    score.className = "score";
-    score.textContent = p.score;
-    li.classList.toggle("offline", !p.connected);
-    li.append(name, role, score);
-    ul.appendChild(li);
-  }
-  const self = players.find((p) => p.id === me);
-  const canDraw = !!self && self.role === "artist";
+  const role = myRole();
+  const canDraw = st.phase === "playing" && role === "artist";
   pen.setEnabled(canDraw);
   $("toolbar").classList.toggle("hidden", !canDraw);
   $("board").classList.toggle("can-draw", canDraw);
+  $("chat-input").placeholder =
+    st.phase === "playing" && role === "guesser" ? "Type your guess…" :
+    st.phase === "playing" && role === "artist" ? "Chat (no spoilers!)…" : "Chat…";
 }
+
+function renderPlayers(list) {
+  const ul = $("player-list");
+  ul.replaceChildren();
+  const sorted = [...list].sort((a, b) => b.score - a.score);
+  for (const p of sorted) {
+    const li = el("li");
+    li.classList.toggle("me", p.id === me);
+    li.classList.toggle("offline", !p.connected);
+    const name = el("span", "pname", p.name + (p.id === me ? " (you)" : "") + (p.connected ? "" : " – reconnecting…"));
+    li.append(name);
+    if (p.role) li.append(el("span", "role " + p.role, p.role === "artist" ? "✏️ artist" : "guesser"));
+    li.append(el("span", "score", p.score));
+    ul.appendChild(li);
+  }
+}
+
+function renderBanner(st) {
+  const word = $("word");
+  word.replaceChildren();
+  if (st.phase === "playing" && st.word) {
+    const partner = st.players.find((p) => p.role === "artist" && p.id !== me);
+    word.append(el("span", "label", partner ? `Draw with ${partner.name}:` : "Draw:"), el("span", "secret", st.word));
+  } else if (st.phase === "playing") {
+    word.append(el("span", "label", "Guess:"), st.hint || "");
+  } else if (st.phase === "round_over") {
+    word.append(el("span", "label", "The word was"), st.word || "");
+  }
+}
+
+function renderOverlay(st) {
+  const ov = $("overlay");
+  const title = $("overlay-title"), body = $("overlay-body"), pts = $("overlay-points"), foot = $("overlay-foot");
+  const start = $("start-btn");
+  pts.replaceChildren();
+  foot.textContent = "";
+  start.classList.add("hidden");
+  ov.classList.remove("lobby");
+
+  if (st.phase === "playing") {
+    ov.classList.add("hidden");
+    return;
+  }
+  ov.classList.remove("hidden");
+  if (st.phase === "lobby") {
+    ov.classList.add("lobby");
+    title.textContent = st.round ? "Back in the lobby" : "Waiting for players";
+    const n = st.players.filter((p) => p.connected).length;
+    body.textContent = st.canStart
+      ? `${n} players here. Ready when you are!` // canStart implies n >= 3
+      : `${n}/${st.minPlayers} players. Share the invite link to get more friends in.`;
+    start.classList.remove("hidden");
+    start.disabled = !st.canStart;
+    return;
+  }
+  // round_over
+  const r = lastResult && lastResult.round === st.round ? lastResult : null;
+  if (!r) {
+    title.textContent = "Round over";
+    body.textContent = `The word was “${st.word}”.`;
+    return;
+  }
+  if (r.outcome === "win") {
+    title.textContent = r.winner === me ? "You got it! 🎉" : `${r.winnerName} got it! 🎉`;
+  } else if (r.outcome === "loss") {
+    title.textContent = "Time's up! ⏰";
+  } else {
+    title.textContent = "Round cancelled";
+  }
+  body.textContent = `The word was “${r.word}”.` + (r.outcome === "aborted" ? " Too many players left." : "");
+  for (const [id, n] of Object.entries(r.points || {})) {
+    const p = players.get(id);
+    const li = el("li");
+    li.append(el("b", "", `+${n}`), ` ${p ? p.name : "someone"}${id === me ? " (you)" : ""}`);
+    pts.appendChild(li);
+  }
+}
+
+// ---------- chat ----------
+
+// addMessage appends to the chat log, keeping it scrolled to the bottom
+// unless the reader has scrolled up (always scroll for our own lines).
+function addMessage(node, mine = false) {
+  const list = $("messages");
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  list.appendChild(node);
+  while (list.children.length > 200) list.firstChild.remove();
+  if (nearBottom || mine) list.scrollTop = list.scrollHeight;
+}
+
+function chatLine(m) {
+  const li = el("li", m.private ? "private" : "");
+  li.append(el("span", "name", m.name + ":"), m.text);
+  addMessage(li, m.from === me);
+}
+
+function systemLine(kind, text) {
+  addMessage(el("li", "sys " + kind, text));
+}
+
+// ---------- protocol ----------
 
 function handle(m) {
   switch (m.type) {
     case "welcome":
       me = m.you;
+      roomCode = m.room;
       $("room-code").textContent = m.room;
       $("join").classList.add("hidden");
       $("game").classList.remove("hidden");
+      history.replaceState(null, "", `?room=${encodeURIComponent(m.room)}`);
       board.resize();
       break;
     case "snapshot":
@@ -116,6 +228,9 @@ function handle(m) {
     case "tick":
       setTimeLeft(m.timeLeftMs);
       break;
+    case "round_over":
+      lastResult = m;
+      break; // the state message that follows renders it
     case "stroke_start":
       board.start(m);
       break;
@@ -129,29 +244,36 @@ function handle(m) {
       pen.forget(m.ids);
       board.remove(m.ids);
       break;
+    case "chat":
+      chatLine(m);
+      break;
+    case "system":
+      systemLine(m.kind, m.text);
+      break;
     case "error":
       if (m.stroke) {
-        // The server rejected one of our strokes: drop our local copy so our
-        // screen matches everyone else's.
+        // The server rejected one of our strokes: drop our local copy so
+        // our screen matches everyone else's.
         pen.forget([m.stroke]);
         board.remove([m.stroke]);
       }
       if (!me) {
         $("join-error").textContent = m.message;
         $("join-btn").disabled = false;
+      } else if (!m.stroke) {
+        systemLine("blocked", m.message);
       }
-      else console.warn("server:", m.message);
       break;
   }
 }
 
-function connect(roomCode, name) {
+function connect(code, name) {
   if (ws) ws.close();
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const q = new URLSearchParams({ room: roomCode, name });
+  const q = new URLSearchParams({ room: code, name });
   ws = new WebSocket(`${proto}://${location.host}/ws?${q}`);
-  $("conn-status").textContent = "connecting…";
-  ws.onopen = () => ($("conn-status").textContent = "connected");
+  setStatus("connecting…");
+  ws.onopen = () => setStatus("connected");
   ws.onmessage = (e) => {
     let m;
     try {
@@ -163,12 +285,18 @@ function connect(roomCode, name) {
   };
   ws.onclose = () => {
     if (!me) $("join-btn").disabled = false;
-    $("conn-status").textContent = "disconnected";
+    setStatus("disconnected – reload to rejoin", true);
     pen.setEnabled(false);
   };
 }
 
-$("start-btn").onclick = () => ws && ws.send(JSON.stringify({ type: "start" }));
+function setStatus(text, bad = false) {
+  const s = $("conn-status");
+  s.textContent = text;
+  s.classList.toggle("bad", bad);
+}
+
+// ---------- wiring ----------
 
 $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -180,6 +308,31 @@ $("join-form").addEventListener("submit", (e) => {
   connect(code, name);
 });
 
+$("chat-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const input = $("chat-input");
+  const text = input.value.trim();
+  if (!text) return;
+  send({ type: "chat", text });
+  input.value = "";
+});
+
+$("start-btn").onclick = () => send({ type: "start" });
+
+$("copy-link").onclick = async () => {
+  const link = `${location.origin}/?room=${encodeURIComponent(roomCode)}`;
+  try {
+    await navigator.clipboard.writeText(link);
+    $("copy-link").textContent = "Copied!";
+  } catch {
+    prompt("Copy this invite link:", link);
+  }
+  setTimeout(() => ($("copy-link").textContent = "Copy invite link"), 1500);
+};
+
 const params = new URLSearchParams(location.search);
 if (params.get("room")) $("join-room").value = params.get("room");
+const savedName = localStorage.getItem("doodle.name");
+if (savedName) $("join-name").value = savedName;
+$("join-name").addEventListener("change", (e) => localStorage.setItem("doodle.name", e.target.value.trim()));
 buildToolbar();
