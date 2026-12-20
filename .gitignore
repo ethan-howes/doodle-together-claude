@@ -2,3 +2,9 @@
 /doodle-together
 *.test
 *.out
+
+# Playwright
+/node_modules/
+/.e2e-bin/
+/test-results/
+/playwright-report/

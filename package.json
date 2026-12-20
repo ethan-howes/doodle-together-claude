@@ -1,0 +1,19 @@
+{
+  "name": "doodle-together-claude",
+  "version": "1.0.0",
+  "scripts": {
+    "test:e2e": "playwright test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ethan-howes/doodle-together-claude.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ethan-howes/doodle-together-claude/issues"
+  },
+  "homepage": "https://github.com/ethan-howes/doodle-together-claude#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  },
+  "private": true
+}
