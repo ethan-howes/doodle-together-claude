@@ -229,16 +229,16 @@ func (r *Room) roundStarted() {
 // This is the one place every round end (win, timeout, abort) passes
 // through, exactly once per round, so it is where the round is recorded
 // in history. (A resuming player is re-sent round_over by resume, which
-// doesn't come through here.) The record is appended after the broadcast
-// so players see round_over without waiting on the store; Append never
-// blocks anyway.
+// doesn't come through here.) The record is appended before round_over is
+// broadcast, so a client that fetches history on round_over always finds
+// the round; Append never blocks, so this doesn't delay the broadcast.
 func (r *Room) roundEnded(res *game.RoundResult) {
 	for _, p := range r.game.Players() {
 		r.endStrokes(p.ID)
 	}
+	r.cfg.History.Append(r.historyRecord(res))
 	r.broadcast(r.roundOverMsg(res), "")
 	r.lastPhase = r.game.Phase()
-	r.cfg.History.Append(r.historyRecord(res))
 }
 
 // historyRecord describes a finished round for the history store. Points

@@ -12,8 +12,10 @@ import (
 	"doodle-together/internal/room"
 )
 
-// roundsIn waits until the store holds exactly n rounds for code (records
-// land just after round_over is broadcast) and returns them, newest first.
+// roundsIn waits until the store holds exactly n rounds for code and
+// returns them, newest first. (Records are appended before round_over is
+// sent, so this normally returns at once; waiting also catches a
+// duplicate appended later.)
 func roundsIn(t *testing.T, s history.Store, code string, n int) []history.Record {
 	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
@@ -203,5 +205,18 @@ func TestHistoryAPIAndPersistence(t *testing.T) {
 	defer reopened.Close()
 	if got := reopened.List("hapi", 0); len(got) != 1 || got[0].Word != "lantern" || got[0].Winner == nil {
 		t.Fatalf("after reopen: %+v", got)
+	}
+}
+
+// The record is in the store by the time anyone hears the round is over,
+// so a client refreshing history on round_over always sees it.
+func TestHistoryRecordedBeforeRoundOver(t *testing.T) {
+	store := history.NewMemory(history.Options{})
+	ts, _ := newTestServer(t, wordsCfg(room.Config{Intermission: time.Hour, History: store}, "zeppelin"))
+	tb := startRound(t, ts, "hord", 3)
+	tb.guessers[0].send(chat("zeppelin"))
+	tb.artists[0].waitFor(room.OutRoundOver)
+	if got := store.List("hord", 0); len(got) != 1 {
+		t.Fatalf("history at round_over: %d records, want 1", len(got))
 	}
 }
