@@ -3,6 +3,7 @@ package room
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -30,6 +31,7 @@ func (r *Room) join(name string, c *client) error {
 	r.sendTo(c, Welcome{Type: OutWelcome, You: id, Room: r.Code})
 	r.sendTo(c, Snapshot{Type: OutSnapshot, Strokes: r.canvas.Snapshot()})
 	r.broadcastState()
+	r.broadcast(System{Type: OutSystem, Kind: "join", Text: name + " joined"}, "")
 	return nil
 }
 
@@ -42,6 +44,9 @@ func (r *Room) leave(c *client) {
 }
 
 func (r *Room) removePlayer(id string) {
+	if p, ok := r.game.Player(id); ok {
+		r.broadcast(System{Type: OutSystem, Kind: "leave", Text: p.Name + " left"}, id)
+	}
 	if c := r.clients[id]; c != nil {
 		c.kick(websocket.StatusNormalClosure, "left")
 		delete(r.clients, id)
@@ -85,22 +90,38 @@ func (r *Room) requestStart(c *client) {
 
 // tick advances the game clock and keeps clients' countdowns in sync.
 func (r *Room) tick() {
-	ended, started := r.game.Tick(r.cfg.Now())
+	if !r.advance() && r.game.Phase() != game.PhaseLobby {
+		r.broadcast(Tick{Type: OutTick, Phase: string(r.game.Phase()), TimeLeftMs: r.game.TimeLeft(r.cfg.Now()).Milliseconds()}, "")
+	}
+}
+
+// advance applies any time-based transition that is due (round timeout,
+// end of intermission) and announces it. It reports whether anything
+// changed. Called on every tick and before handling a guess, so a guess
+// never races an unannounced timeout.
+func (r *Room) advance() bool {
+	return r.advanceAt(r.cfg.Now())
+}
+
+// advanceAt is advance with an explicit time, so a caller can judge an
+// event at the same instant it settled the clock.
+func (r *Room) advanceAt(now time.Time) bool {
+	ended, started := r.game.Tick(now)
+	changed := true
 	switch {
 	case ended != nil:
 		r.roundEnded(ended)
 		r.broadcastState()
 	case started:
 		r.roundStarted()
-	case r.game.Phase() != game.PhaseLobby:
-		r.broadcast(Tick{Type: OutTick, Phase: string(r.game.Phase()), TimeLeftMs: r.game.TimeLeft(r.cfg.Now()).Milliseconds()}, "")
+	case r.game.Phase() != r.lastPhase:
+		// e.g. intermission → lobby because too few players remain
+		r.broadcastState()
 	default:
-		// Leaving the intermission for the lobby (not enough players).
-		if r.lastPhase != game.PhaseLobby {
-			r.broadcastState()
-		}
+		changed = false
 	}
 	r.lastPhase = r.game.Phase()
+	return changed
 }
 
 // roundStarted clears the canvas and tells everyone their new role (and the

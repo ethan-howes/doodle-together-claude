@@ -98,6 +98,10 @@ type GuessOutcome struct {
 	Result  MatchResult
 	// Ended is set when this guess won the round.
 	Ended *RoundResult
+	// Expired is set when the round had already run out at the time of
+	// the guess: the guess did not count, and the round ended as a loss.
+	// The caller must announce that result.
+	Expired *RoundResult
 }
 
 // Errors returned by StartRound.
@@ -262,14 +266,22 @@ func (g *Game) StartRound(now time.Time) error {
 }
 
 // Guess evaluates a chat message from player id. Only guessers' messages
-// during an active round count; the first Correct one wins the round.
+// during an active round count; the first Correct one wins the round. A
+// message that contains the word ("is it a rocket?") also counts as
+// correct: the guesser did get it, and the line must not be shown to others.
 func (g *Game) Guess(id, text string, now time.Time) GuessOutcome {
-	g.expire(now) // a guess that arrives after the deadline cannot win
+	// A guess that arrives after the deadline cannot win.
+	if expired := g.expire(now); expired != nil {
+		return GuessOutcome{Expired: expired}
+	}
 	p := g.find(id)
 	if g.phase != PhasePlaying || p == nil || p.Role != RoleGuesser {
 		return GuessOutcome{}
 	}
 	res := Match(text, g.word)
+	if res != Correct && ContainsWord(text, g.word) {
+		res = Correct
+	}
 	out := GuessOutcome{Counted: true, Result: res}
 	if res == Correct {
 		out.Ended = g.endRound(OutcomeWin, id, now)

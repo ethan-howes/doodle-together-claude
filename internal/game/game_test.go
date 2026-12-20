@@ -199,11 +199,20 @@ func TestGuessAfterDeadlineCannotWin(t *testing.T) {
 	g := newGame(t, 3, "rocket")
 	g.StartRound(t0)
 	out := g.Guess(firstGuesser(t, g), "rocket", t0.Add(91*time.Second))
-	if out.Counted || out.Ended != nil {
+	if out.Counted || out.Ended != nil || out.Expired == nil || out.Expired.Outcome != OutcomeLoss {
 		t.Fatalf("late guess: %+v", out)
 	}
 	if r := g.LastResult(); r == nil || r.Outcome != OutcomeLoss {
 		t.Fatalf("round should have expired as a loss: %+v", r)
+	}
+}
+
+func TestGuessContainingWordWins(t *testing.T) {
+	g := newGame(t, 3, "rocket")
+	g.StartRound(t0)
+	out := g.Guess(firstGuesser(t, g), "is it a ROCKET?", t0)
+	if out.Result != Correct || out.Ended == nil || out.Ended.Outcome != OutcomeWin {
+		t.Fatalf("got %+v", out)
 	}
 }
 

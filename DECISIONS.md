@@ -37,3 +37,6 @@ Judgment calls I made while building autonomously, with the reasoning, so they c
 - **Nobody draws in the lobby**, so the canvas is only touched during rounds. It's cleared at each round start and stays visible during the results screen.
 - **Guessers see a hint of the word's shape**: one underscore per letter, with word gaps kept (`_ _ _   _ _ _ _ _`). That's standard for the genre and reveals only the length.
 - **Timer sync:** state carries `timeLeftMs`, plus a `tick` resync every tick interval (1s). Clients interpolate locally, so clock skew between server and browser doesn't matter.
+- **A guess that contains the word** ("is it a rocket?") counts as correct. The guesser clearly got it, and showing the line to others would leak the answer.
+- **Chat sent right at a phase boundary** is judged after the server settles the clock. A guess typed during one round but arriving after the next round has started is judged against the new round (and the sender's new role). That's rare, harmless, and avoids keeping stale rounds around.
+- **Chat cleaning:** whitespace of any kind becomes a plain space, and all other non-printable characters (control, zero-width, bidi overrides) are dropped. Max 200 characters.

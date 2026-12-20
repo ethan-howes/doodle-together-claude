@@ -13,6 +13,7 @@ const (
 	InStrokeEnd    = "stroke_end"    // seq
 	InClear        = "clear"         // clear the sender's own strokes
 	InStart        = "start"         // start the first round (lobby only)
+	InChat         = "chat"          // text: a chat line, or a guess from a guesser
 )
 
 // inbound is the union of all client→server fields. Seq is the sender's own
@@ -38,7 +39,32 @@ const (
 	OutError        = "error"
 	OutTick         = "tick"
 	OutRoundOver    = "round_over"
+	OutChat         = "chat"
+	OutSystem       = "system"
 )
+
+// MaxChatLen is the longest accepted chat message, in characters.
+const MaxChatLen = 200
+
+// Chat is a chat line (including wrong guesses) shown in the chat box.
+// Private lines are shown only to their sender (a "close" guess, which
+// would give too much away to others).
+type Chat struct {
+	Type    string `json:"type"`
+	From    string `json:"from"`
+	Name    string `json:"name"`
+	Text    string `json:"text"`
+	Private bool   `json:"private,omitempty"`
+}
+
+// System is a notice from the server. Kind is one of: join, leave,
+// correct (someone guessed it), close (private: your guess was close),
+// blocked (private: an artist's message would reveal the word).
+type System struct {
+	Type string `json:"type"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
 
 // Welcome is sent once to a client right after it joins.
 type Welcome struct {

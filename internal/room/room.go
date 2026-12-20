@@ -206,6 +206,8 @@ func (r *Room) message(c *client, data []byte) {
 		r.strokeMessage(c, in)
 	case InStart:
 		r.requestStart(c)
+	case InChat:
+		r.chat(c, in.Text)
 	default:
 		r.sendError(c, "unknown message type "+in.Type)
 	}
