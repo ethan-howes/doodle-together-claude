@@ -49,8 +49,10 @@
             </header>
             <p id="history-empty" class="muted hidden">No rounds played yet</p>
             <p id="history-loading" class="muted hidden">Loading…</p>
-            <p id="history-error" class="error hidden" role="alert"><span id="history-error-text"></span>
-              <button id="history-retry" type="button" class="link-btn">Retry</button></p>
+            <div id="history-error" class="hidden">
+              <p id="history-error-text" class="error" role="alert"></p>
+              <button id="history-retry" type="button" class="link-btn">Retry</button>
+            </div>
             <ol id="history-list"></ol>
           </aside>
           <div id="overlay" class="overlay hidden">

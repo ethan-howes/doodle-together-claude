@@ -15,11 +15,14 @@ function uniqueRoom(prefix) {
 /**
  * joinPlayers opens one browser context per player (each its own
  * localStorage/sessionStorage, like separate people) and joins them to room.
+ * onContext(ctx, name), if given, runs on each new context before its page
+ * opens (e.g. to install routes).
  */
-async function joinPlayers(browser, baseURL, room, names) {
+async function joinPlayers(browser, baseURL, room, names, { onContext } = {}) {
   const players = [];
   for (const name of names) {
     const ctx = await browser.newContext({ baseURL });
+    if (onContext) await onContext(ctx, name);
     const page = await ctx.newPage();
     await page.goto(`/?room=${room}`);
     await page.locator('#join-name').fill(name);

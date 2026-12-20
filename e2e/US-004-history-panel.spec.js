@@ -101,3 +101,52 @@ test('a failed load shows an error (not "no rounds"), never stale rows, and can 
     await closeAll(players);
   }
 });
+
+test('after a reconnect, the open panel catches up on rounds it missed', async ({ browser, baseURL }) => {
+  const room = uniqueRoom('USD');
+  // Proxy every player's WebSocket so the test can cut one player off and
+  // keep them off (refusing reconnects) for a while.
+  const sockets = {}; // name -> current page-side socket route
+  const blocked = new Set();
+  const players = await joinPlayers(browser, baseURL, room, ['Ann', 'Bob', 'Cat'], {
+    onContext: (ctx, name) =>
+      ctx.routeWebSocket(/\/ws\?/, (ws) => {
+        if (blocked.has(name)) return ws.close({ code: 4000, reason: 'test: offline' });
+        const server = ws.connectToServer();
+        ws.onClose(() => server.close());
+        server.onClose(() => ws.close());
+        sockets[name] = ws;
+      }),
+  });
+  try {
+    const r = await startGame(players);
+    const watcher = r.guessers[0];
+    const page = watcher.page;
+    await page.locator('#history-btn').click();
+    await expect(page.locator('#history-empty')).toBeVisible();
+
+    // Drop the watcher's connection and keep it down until the round ends.
+    blocked.add(watcher.name);
+    await sockets[watcher.name].close({ code: 4000, reason: 'test: drop' });
+    await expect(page.locator('#conn-status')).toContainText(/lost|retrying/);
+    const others = players.filter((x) => x !== watcher);
+    for (const p of others) {
+      await expect(p.page.locator('#overlay-title')).toContainText("Time's up", { timeout: 20_000 });
+    }
+    // Stay away past the results screen: a player who resumes during it is
+    // re-sent round_over, which would refresh the panel anyway. With only
+    // two players connected, the room goes back to the lobby, where a
+    // resume re-sends nothing: only the reconnect itself can refresh.
+    for (const p of others) {
+      await expect(p.page.locator('#overlay-title')).toHaveText('Back in the lobby', { timeout: 15_000 });
+    }
+
+    // Let it back in. It never got that round's round_over.
+    blocked.delete(watcher.name);
+    await expect(page.locator('#conn-status')).toHaveText('connected', { timeout: 15_000 });
+    await expect(page.locator('#history-list li')).toHaveCount(1);
+    await expect(page.locator('#history-list li').first()).toContainText(r.word);
+  } finally {
+    await closeAll(players);
+  }
+});
