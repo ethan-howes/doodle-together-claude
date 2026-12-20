@@ -15,7 +15,7 @@ func makeBatches(tag, n, k int) [][]room.Point {
 	for b := range n {
 		for i := range k {
 			idx := b*k + i
-			out[b] = append(out[b], room.Point{float64(idx) / 1000, float64(tag) / 10})
+			out[b] = append(out[b], room.Point{float64(idx) / 1000, float64(tag) / 1000}) // stays within [0,1]
 		}
 	}
 	return out
@@ -81,10 +81,13 @@ func TestSingleArtistStrokeFanOut(t *testing.T) {
 func TestNonArtistCannotDraw(t *testing.T) {
 	ts, _ := newTestServer(t, room.Config{})
 	artist := dial(t, ts, "noart", "Artist")
+	dial(t, ts, "noart", "Artist2")
 	viewer := dial(t, ts, "noart", "Viewer")
 
 	viewer.send(strokeStart(1))
-	viewer.waitFor(room.OutError)
+	if e := viewer.waitFor(room.OutError); e.str("stroke") != room.StrokeID(viewer.id, 1) {
+		t.Fatalf("rejection should name the stroke so the client can roll it back: %v", e)
+	}
 
 	// The room handles events in order, so once the artist sees its own
 	// clear echoed back, any relay of the viewer's stroke would already

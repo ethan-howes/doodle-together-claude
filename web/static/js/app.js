@@ -64,6 +64,7 @@ function handle(m) {
       board.resize();
       break;
     case "snapshot":
+      pen.setEnabled(false); // any in-progress local stroke is superseded
       board.load(m.strokes || []);
       pen.setIdentity(me);
       break;
@@ -84,6 +85,12 @@ function handle(m) {
       board.remove(m.ids);
       break;
     case "error":
+      if (m.stroke) {
+        // The server rejected one of our strokes: drop our local copy so our
+        // screen matches everyone else's.
+        pen.forget([m.stroke]);
+        board.remove([m.stroke]);
+      }
       if (!me) {
         $("join-error").textContent = m.message;
         $("join-btn").disabled = false;

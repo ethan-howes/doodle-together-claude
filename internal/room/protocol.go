@@ -63,7 +63,10 @@ type Snapshot struct {
 	Strokes []Stroke `json:"strokes"`
 }
 
-// StrokeStart announces a new stroke.
+// StrokeStart announces a new stroke. Unlike the other stroke frames it is
+// also echoed to the stroke's author: its position in the stream tells the
+// author where the server stacked that stroke relative to the other
+// artist's, so every client converges on one stacking order.
 type StrokeStart struct {
 	Type   string  `json:"type"`
 	ID     string  `json:"id"`
@@ -97,6 +100,9 @@ type StrokeClear struct {
 type ErrorMsg struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
+	// Stroke is set when a drawing message was rejected: the client has
+	// already drawn that stroke locally and must drop it to stay in sync.
+	Stroke string `json:"stroke,omitempty"`
 }
 
 // mustMarshal encodes a protocol struct; these contain only plain data, so

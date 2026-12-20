@@ -28,3 +28,6 @@ Judgment calls I made while building autonomously, with the reasoning, so they c
 - **Artists can chat**, but a message that contains the word (or a typo-tolerant match for it) is blocked with a private notice.
 - **Scoring:** +100 for the guesser who's right, +50 for each artist on a win, nothing on a timeout. Artists who are briefly disconnected still get their points.
 - **A guess arriving after the deadline** can't win. The round expires as a loss first.
+- **Stroke and point budgets are per player** (2,500 strokes and 100k points each per round). A shared room budget would let one artist exhaust it and get the partner's strokes rejected.
+- **`stroke_start` is echoed to its author** (points and ends aren't). That's what lets an artist's client learn the server's stacking order for its own strokes. Clients repaint from the log whenever live painting may have layered strokes differently, so everyone converges on an identical picture.
+- **Rejected stroke messages name the stroke** (`error.stroke`), and the client drops its locally drawn copy so it never diverges silently.

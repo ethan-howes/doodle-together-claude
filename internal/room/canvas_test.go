@@ -101,32 +101,52 @@ func TestPointUnmarshalRejectsMalformed(t *testing.T) {
 	}
 }
 
-func TestCanvasTotalPointsCap(t *testing.T) {
-	c := NewCanvas()
+// fill appends points for player until its point budget is exhausted and
+// returns the next unused seq.
+func fill(t *testing.T, c *Canvas, player string) uint32 {
+	t.Helper()
 	batch := make([]Point, MaxPointsPerBatch)
-	seq, total := uint32(0), 0
-	for total+len(batch) <= MaxCanvasPoints {
-		if total%MaxPointsPerStroke+len(batch) > MaxPointsPerStroke || total == 0 {
+	seq, inStroke, total := uint32(0), 0, 0
+	for total+len(batch) <= MaxPointsPerPlayer {
+		if seq == 0 || inStroke+len(batch) > MaxPointsPerStroke {
+			if seq > 0 {
+				c.End(player, seq)
+			}
 			seq++
-			c.End("p1", seq-1)
-			if _, err := c.Start("p1", seq, "#000000", 3); err != nil {
+			inStroke = 0
+			if _, err := c.Start(player, seq, "#000000", 3); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, _, err := c.Append("p1", seq, batch); err != nil {
+		if _, _, err := c.Append(player, seq, batch); err != nil {
 			t.Fatalf("at %d points: %v", total, err)
 		}
 		total += len(batch)
+		inStroke += len(batch)
 	}
-	c.End("p1", seq)
-	c.Start("p1", seq+1, "#000000", 3)
-	if _, _, err := c.Append("p1", seq+1, batch); !errors.Is(err, ErrTooMany) {
-		t.Fatalf("over canvas cap: got %v", err)
+	c.End(player, seq)
+	return seq + 1
+}
+
+// TestPerPlayerBudgets: one artist exhausting its budget never blocks the
+// other artist, and clearing frees the budget.
+func TestPerPlayerBudgets(t *testing.T) {
+	c := NewCanvas()
+	batch := make([]Point, MaxPointsPerBatch)
+	next := fill(t, c, "p1")
+	c.Start("p1", next, "#000000", 3)
+	if _, _, err := c.Append("p1", next, batch); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("p1 over budget: got %v", err)
 	}
-	// Clearing frees the budget.
+	if _, err := c.Start("p2", 1, "#000000", 3); err != nil {
+		t.Fatalf("p2 blocked by p1's usage: %v", err)
+	}
+	if _, _, err := c.Append("p2", 1, batch); err != nil {
+		t.Fatalf("p2 blocked by p1's usage: %v", err)
+	}
 	c.ClearPlayer("p1")
-	c.Start("p1", seq+2, "#000000", 3)
-	if _, _, err := c.Append("p1", seq+2, batch); err != nil {
+	c.Start("p1", next+1, "#000000", 3)
+	if _, _, err := c.Append("p1", next+1, batch); err != nil {
 		t.Fatalf("after clear: %v", err)
 	}
 }

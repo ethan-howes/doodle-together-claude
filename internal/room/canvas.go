@@ -40,15 +40,17 @@ type Stroke struct {
 	Done   bool    `json:"done"`
 }
 
-// Limits that bound memory per room and reject malformed input.
+// Limits that bound memory and reject malformed input. Stroke and point
+// budgets are per player, so one artist (fast or hostile) can never use up
+// the canvas and cause their partner's strokes to be rejected.
 const (
-	MaxPointsPerBatch  = 512
-	MaxPointsPerStroke = 20000
-	MaxStrokes         = 5000
-	MaxCanvasPoints    = 200000 // bounds memory and snapshot size per room
-	MaxActivePerPlayer = 8
-	MinWidth           = 1
-	MaxWidth           = 60
+	MaxPointsPerBatch   = 512
+	MaxPointsPerStroke  = 20000
+	MaxStrokesPerPlayer = 2500
+	MaxPointsPerPlayer  = 100000
+	MaxActivePerPlayer  = 8
+	MinWidth            = 1
+	MaxWidth            = 60
 )
 
 var colorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -65,10 +67,11 @@ var (
 // Canvas is the authoritative stroke log for the current round. It is owned
 // by a single room goroutine and is therefore not safe for concurrent use.
 type Canvas struct {
-	order  []*Stroke          // in server arrival order = stacking order
-	byID   map[string]*Stroke // all strokes, finished or not
-	active map[string]int     // player -> number of unfinished strokes
-	points int                // total points on the canvas
+	order   []*Stroke          // in server arrival order = stacking order
+	byID    map[string]*Stroke // all strokes, finished or not
+	active  map[string]int     // player -> number of unfinished strokes
+	strokes map[string]int     // player -> strokes on the canvas
+	points  map[string]int     // player -> points on the canvas
 }
 
 // NewCanvas returns an empty canvas.
@@ -95,13 +98,14 @@ func (c *Canvas) Start(player string, seq uint32, color string, width float64) (
 	if _, ok := c.byID[id]; ok {
 		return nil, ErrDuplicateStroke
 	}
-	if len(c.order) >= MaxStrokes || c.active[player] >= MaxActivePerPlayer {
+	if c.strokes[player] >= MaxStrokesPerPlayer || c.active[player] >= MaxActivePerPlayer {
 		return nil, ErrTooMany
 	}
 	s := &Stroke{ID: id, Player: player, Color: color, Width: width}
 	c.order = append(c.order, s)
 	c.byID[id] = s
 	c.active[player]++
+	c.strokes[player]++
 	return s, nil
 }
 
@@ -116,7 +120,7 @@ func (c *Canvas) Append(player string, seq uint32, pts []Point) (*Stroke, []Poin
 	if len(pts) == 0 || len(pts) > MaxPointsPerBatch {
 		return nil, nil, ErrBadBatch
 	}
-	if len(s.Pts)+len(pts) > MaxPointsPerStroke || c.points+len(pts) > MaxCanvasPoints {
+	if len(s.Pts)+len(pts) > MaxPointsPerStroke || c.points[player]+len(pts) > MaxPointsPerPlayer {
 		return nil, nil, ErrTooMany
 	}
 	clean := make([]Point, len(pts))
@@ -124,7 +128,7 @@ func (c *Canvas) Append(player string, seq uint32, pts []Point) (*Stroke, []Poin
 		clean[i] = Point{clamp01(p[0]), clamp01(p[1])}
 	}
 	s.Pts = append(s.Pts, clean...)
-	c.points += len(clean)
+	c.points[player] += len(clean)
 	return s, clean, nil
 }
 
@@ -163,7 +167,6 @@ func (c *Canvas) ClearPlayer(player string) []string {
 		if s.Player == player {
 			ids = append(ids, s.ID)
 			delete(c.byID, s.ID)
-			c.points -= len(s.Pts)
 			continue
 		}
 		kept = append(kept, s)
@@ -171,6 +174,8 @@ func (c *Canvas) ClearPlayer(player string) []string {
 	clear(c.order[len(kept):]) // drop references for GC
 	c.order = kept
 	delete(c.active, player)
+	delete(c.strokes, player)
+	delete(c.points, player)
 	return ids
 }
 
@@ -179,7 +184,8 @@ func (c *Canvas) Reset() {
 	c.order = nil
 	c.byID = make(map[string]*Stroke)
 	c.active = make(map[string]int)
-	c.points = 0
+	c.strokes = make(map[string]int)
+	c.points = make(map[string]int)
 }
 
 // Snapshot returns a deep copy of all strokes in stacking order.

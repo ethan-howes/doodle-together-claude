@@ -211,10 +211,21 @@ func (r *Room) removeMember(id string) {
 	r.broadcastState()
 }
 
-// isArtist reports whether the player may draw. M1: only the first player
-// in join order is the artist.
+// numArtists is how many players may draw at once.
+const numArtists = 2
+
+// isArtist reports whether the player may draw: the first numArtists
+// players in join order (until the game layer assigns roles).
 func (r *Room) isArtist(id string) bool {
-	return len(r.members) > 0 && r.members[0].id == id
+	for i, m := range r.members {
+		if i >= numArtists {
+			break
+		}
+		if m.id == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Room) message(c *client, data []byte) {
@@ -231,34 +242,42 @@ func (r *Room) message(c *client, data []byte) {
 	}
 }
 
-// strokeMessage validates and applies a drawing message, then relays it to
-// every other client. The sender is skipped: it already drew the stroke
-// locally and knows the global ID (its player ID + its own seq).
+// strokeMessage validates and applies a drawing message, then relays it.
+// Points and ends skip the sender, which already drew them locally;
+// stroke_start goes to everyone (see StrokeStart). Rejections name the
+// stroke so the sender can roll back its local copy.
 func (r *Room) strokeMessage(c *client, in inbound) {
 	pid := c.playerID
+	reject := func(msg string) {
+		e := ErrorMsg{Type: OutError, Message: msg}
+		if in.Type != InClear {
+			e.Stroke = StrokeID(pid, in.Seq)
+		}
+		r.sendTo(c, e)
+	}
 	if !r.isArtist(pid) {
-		r.sendError(c, "only artists can draw")
+		reject("only artists can draw")
 		return
 	}
 	switch in.Type {
 	case InStrokeStart:
 		s, err := r.canvas.Start(pid, in.Seq, in.Color, in.Width)
 		if err != nil {
-			r.sendError(c, err.Error())
+			reject(err.Error())
 			return
 		}
-		r.broadcast(StrokeStart{Type: OutStrokeStart, ID: s.ID, Player: pid, Color: s.Color, Width: s.Width}, pid)
+		r.broadcast(StrokeStart{Type: OutStrokeStart, ID: s.ID, Player: pid, Color: s.Color, Width: s.Width}, "")
 	case InStrokePoints:
 		s, pts, err := r.canvas.Append(pid, in.Seq, in.Pts)
 		if err != nil {
-			r.sendError(c, err.Error())
+			reject(err.Error())
 			return
 		}
 		r.broadcast(StrokePoints{Type: OutStrokePoints, ID: s.ID, Pts: pts}, pid)
 	case InStrokeEnd:
 		s, err := r.canvas.End(pid, in.Seq)
 		if err != nil {
-			r.sendError(c, err.Error())
+			reject(err.Error())
 			return
 		}
 		r.broadcast(StrokeEnd{Type: OutStrokeEnd, ID: s.ID}, pid)

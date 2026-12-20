@@ -88,6 +88,21 @@ func dialRaw(t *testing.T, ts *httptest.Server, roomCode, name string, extra ...
 	return c
 }
 
+// trySend writes JSON frames, returning the first error. Use it from
+// goroutines other than the test's own, where t.Fatal is not allowed.
+func (c *tclient) trySend(vs ...any) error {
+	for _, v := range vs {
+		b, _ := json.Marshal(v)
+		ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+		err := c.conn.Write(ctx, websocket.MessageText, b)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // send writes one JSON frame.
 func (c *tclient) send(v any) {
 	c.t.Helper()
