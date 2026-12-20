@@ -138,6 +138,8 @@ func Valid(r Record) error {
 		return fmt.Errorf("round %d has no room", r.Round)
 	case r.Round <= 0:
 		return fmt.Errorf("room %s: bad round number %d", r.Room, r.Round)
+	case !encodable(r.StartedAt) || !encodable(r.EndedAt):
+		return fmt.Errorf("room %s round %d: timestamp out of range", r.Room, r.Round)
 	}
 	switch r.Outcome {
 	case OutcomeWin, OutcomeLoss, OutcomeAborted:
@@ -231,6 +233,10 @@ func (m *Memory) snapshot(upTo uint64) []Record {
 	}
 	return out
 }
+
+// encodable reports whether t can be written as JSON (RFC 3339 needs a
+// four-digit year).
+func encodable(t time.Time) bool { return t.Year() >= 0 && t.Year() <= 9999 }
 
 // clone deep-copies r so callers can't alias the store's slices.
 func clone(r Record) Record {

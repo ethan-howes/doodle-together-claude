@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -141,12 +142,22 @@ func (s *File) openAppend() (*os.File, error) {
 }
 
 // removeStaleTemps deletes temporary files left by a compaction that was
-// interrupted by a crash.
+// interrupted by a crash: regular files named "<base>.compact-*" next to
+// the history file. (Names are matched literally, not as a glob, so odd
+// characters in the path can't widen the match.)
 func (s *File) removeStaleTemps() {
-	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(s.path), filepath.Base(s.path)+".compact-*"))
-	for _, m := range matches {
-		if err := os.Remove(m); err == nil {
-			s.logf("history: removed stale %s", m)
+	dir, prefix := filepath.Dir(s.path), filepath.Base(s.path)+".compact-"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if err := os.Remove(p); err == nil {
+			s.logf("history: removed stale %s", p)
 		}
 	}
 }
@@ -164,7 +175,9 @@ func (s *File) load() (dirty, endsMidLine bool, err error) {
 	}
 	defer f.Close()
 	if fi, err := f.Stat(); err == nil {
-		s.mode = fi.Mode().Perm()
+		// Keep the operator's mode, minus access for other users: the
+		// file holds player names and play times.
+		s.mode = fi.Mode().Perm() &^ 0o007
 	}
 
 	r := bufio.NewReaderSize(f, 64<<10)
@@ -455,11 +468,14 @@ func (s *File) compact() error {
 		s.f = nil
 	}
 	s.lines = n
-	f, err := s.openAppend()
-	if err != nil {
-		return err // writeAll retries the open
+	// The file is now complete and clean. If reopening it fails, that is
+	// not a failed compaction: writeAll retries the open before the next
+	// write.
+	if f, err := s.openAppend(); err != nil {
+		s.logf("%v; will retry before the next write", err)
+	} else {
+		s.f = f
 	}
-	s.f = f
 	return nil
 }
 

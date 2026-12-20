@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // failingWrites returns a write function whose calls listed in failOn
@@ -140,8 +141,9 @@ func TestFileModes(t *testing.T) {
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("new file mode %v, want 0600", fi.Mode().Perm())
 	}
-	// An operator's chosen mode survives compaction.
-	os.Chmod(path, 0o640)
+	// An operator's chosen mode survives compaction, minus access for
+	// other users.
+	os.Chmod(path, 0o644)
 	s = openT(t, path, Options{PerRoom: 1})
 	for i := 2; i <= 6; i++ {
 		s.Append(rec("A", i))
@@ -154,13 +156,106 @@ func TestFileModes(t *testing.T) {
 
 func TestFileRemovesStaleTemps(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "h.jsonl")
+	path := filepath.Join(dir, "h[1].jsonl") // glob metacharacters are literal
 	stale := path + ".compact-123"
 	os.WriteFile(stale, []byte("junk"), 0o600)
+	other := filepath.Join(dir, "h1.jsonl.compact-9") // not ours
+	os.WriteFile(other, []byte("keep"), 0o600)
+	os.Mkdir(path+".compact-dir", 0o700) // not a regular file
 	s := openT(t, path, Options{})
 	s.Close()
 	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("stale temp still there: %v", err)
+	}
+	for _, keep := range []string{other, path + ".compact-dir"} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("%s was removed: %v", keep, err)
+		}
+	}
+}
+
+// A failed write whose first repair also fails leaves later batches
+// unwritten while backing off; Close's final repair writes them all, once.
+func TestFileRepairDeferredUntilClose(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "h.jsonl")
+	w, failed := failingWrites(1)
+	s := openWith(t, path, Options{}, w)
+	os.Chmod(dir, 0o500) // the immediate repair can't create its temp file
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	s.Append(rec("A", 1))
+	waitFor(t, func() bool { return failed.Load() == 1 })
+	for i := 2; i <= 5; i++ {
+		s.Append(rec("A", i)) // dirty and backing off: not written yet
+	}
+	os.Chmod(dir, 0o700)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := lineCount(t, path); n != 5 {
+		t.Fatalf("file has %d lines, want 5", n)
+	}
+	s2 := openT(t, path, Options{})
+	defer s2.Close()
+	if got := rounds(s2.List("A", 0)); !eqInts(got, []int{5, 4, 3, 2, 1}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// With the writer stuck, Append still returns at once: past the queue,
+// records are kept in memory only.
+func TestFileQueueFullDropsToMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "h.jsonl")
+	release := make(chan struct{})
+	var once sync.Once
+	stuck := make(chan struct{})
+	w := func(f *os.File, b []byte) (int, error) {
+		once.Do(func() { close(stuck) })
+		<-release
+		return f.Write(b)
+	}
+	var drops atomic.Int32
+	s, err := openFile(path, Options{PerRoom: 5000, Logf: func(f string, a ...any) {
+		if strings.Contains(f, "kept in memory only") {
+			drops.Add(1)
+		}
+	}}, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Append(rec("A", 1))
+	<-stuck // the writer holds round 1 and blocks
+	total := queueSize + 250
+	for i := 2; i <= total; i++ {
+		s.Append(rec("A", i))
+	}
+	if got := len(s.List("A", 0)); got != total {
+		t.Fatalf("memory has %d records, want %d", got, total)
+	}
+	// 249 drops, logged on the 1st, 101st and 201st.
+	if drops.Load() != 3 {
+		t.Fatalf("logged %d drops, want 3 (throttled)", drops.Load())
+	}
+	close(release)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := lineCount(t, path); n != 1+queueSize {
+		t.Fatalf("file has %d lines, want %d", n, 1+queueSize)
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -170,6 +265,7 @@ func TestInvalidRecordsAreDropped(t *testing.T) {
 		{Room: "A", Round: 0, Outcome: OutcomeWin},    // bad round
 		{Room: "A", Round: 1, Outcome: "exploded"},    // bad outcome
 		{Room: "   ", Round: 1, Outcome: OutcomeLoss}, // blank room
+		{Room: "A", Round: 1, Outcome: OutcomeLoss, EndedAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)},
 	}
 	path := filepath.Join(t.TempDir(), "h.jsonl")
 	s := openT(t, path, Options{})
