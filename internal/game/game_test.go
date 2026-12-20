@@ -324,3 +324,26 @@ func TestEveryoneLeavingReturnsToLobby(t *testing.T) {
 		t.Fatalf("phase %s players %d", g.Phase(), len(g.Players()))
 	}
 }
+
+func TestRoundResultTimes(t *testing.T) {
+	g := newGame(t, 3)
+	if err := g.StartRound(t0); err != nil {
+		t.Fatal(err)
+	}
+	_, guessers := roles(g)
+	won := g.Guess(guessers[0], "apple", t0.Add(12*time.Second)).Ended
+	if won == nil || !won.StartedAt.Equal(t0) || !won.EndedAt.Equal(t0.Add(12*time.Second)) {
+		t.Fatalf("win result times: %+v", won)
+	}
+
+	// Next round starts after the intermission and times out.
+	start2 := t0.Add(12*time.Second + g.Config().Intermission)
+	if _, started := g.Tick(start2); !started {
+		t.Fatal("round 2 did not start")
+	}
+	end2 := start2.Add(g.Config().RoundDuration)
+	lost, _ := g.Tick(end2)
+	if lost == nil || lost.Round != 2 || !lost.StartedAt.Equal(start2) || !lost.EndedAt.Equal(end2) {
+		t.Fatalf("timeout result times: %+v", lost)
+	}
+}
