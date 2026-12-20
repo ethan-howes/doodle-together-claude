@@ -7,100 +7,172 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // queueSize is how many records may wait for the writer goroutine. A room
 // produces at most one record per round, so this is never reached in
-// practice. Past it, Append drops the record from the file (it stays in
-// memory for List), so it is lost on restart.
+// practice. Past it, Append keeps the record in memory only; the next
+// compaction writes it out, otherwise it is lost on restart.
 const queueSize = 1024
 
-// maxLine bounds one JSON line when loading; longer lines are skipped.
+// maxLine bounds one JSON line (without its newline) when loading; longer
+// lines are skipped.
 const maxLine = 1 << 20
+
+// fileMode is the mode of a newly created history file. An existing file
+// keeps its mode across compactions.
+const fileMode fs.FileMode = 0o600
+
+// repairBackoff is how long the writer waits before retrying a failed
+// compaction or repair, so a persistent failure doesn't rewrite the whole
+// file after every round.
+const repairBackoff = time.Minute
 
 // File is a Store backed by an append-only JSON Lines file. Reads are
 // served from memory; writes go to the file from one writer goroutine, so
 // Append never blocks on disk. The file is rewritten (compacted) when more
-// than half its lines are records no longer retained.
+// than half its lines are records no longer retained, and after a failed
+// write (which may have left a partial line).
+//
+// The path must not be a symlink (it is refused), and its directory should
+// be private to the server: compaction creates a temporary file there.
 type File struct {
 	mem  *Memory
 	path string
 	logf func(format string, args ...any)
 
 	// mu is held across Append's memory insert and enqueue, so the queue
-	// receives records in seq order. written depends on that order. It also
+	// receives records in seq order; written depends on that order. It also
 	// guards closed, so no send can race with close(queue).
 	mu      sync.Mutex
 	closed  bool
+	dropped int // records not queued (queue full or closed), for throttled logging
 	queue   chan entry
 	done    chan struct{}
-	closeMu sync.Mutex // serialises Close calls
-	err     error      // result of the writer, returned by Close
+	err     error // result of the final flush, returned by Close
 
-	// Owned by the writer goroutine (and OpenFile before it starts).
+	// writeFn writes to the file; tests replace it to inject failures.
+	writeFn func(f *os.File, b []byte) (int, error)
+
+	// Owned by the writer goroutine (and openFile before it starts).
 	f       *os.File
+	mode    fs.FileMode
 	lines   int    // lines in the file
-	written uint64 // highest seq in a synced batch; every queued record up to it is on disk
+	written uint64 // highest seq handed to the file; see writer
+	// dirty means the file may not match what was meant to be written (a
+	// write failed, possibly mid-line): it must be rewritten from memory
+	// before anything else is appended.
+	dirty      bool
+	retryAfter time.Time // no compaction or repair attempt before this
 }
 
 // OpenFile loads path (creating it if missing) and returns a store that
 // appends to it. Unreadable lines (for example a line cut short by a
-// crash) are skipped with a log message.
+// crash) are skipped with a log message, and the file is rewritten without
+// them.
 func OpenFile(path string, opts Options) (*File, error) {
-	s := &File{
-		mem:   NewMemory(opts),
-		path:  path,
-		logf:  log.Printf,
-		queue: make(chan entry, queueSize),
-		done:  make(chan struct{}),
+	return openFile(path, opts, nil)
+}
+
+func openFile(path string, opts Options, writeFn func(*os.File, []byte) (int, error)) (*File, error) {
+	opts = opts.withDefaults()
+	if writeFn == nil {
+		writeFn = (*os.File).Write
 	}
-	dirty, err := s.load()
+	s := &File{
+		mem:     NewMemory(opts),
+		path:    path,
+		logf:    opts.Logf,
+		queue:   make(chan entry, queueSize),
+		done:    make(chan struct{}),
+		writeFn: writeFn,
+		mode:    fileMode,
+	}
+	s.removeStaleTemps()
+	dirty, endsMidLine, err := s.load()
 	if err != nil {
 		return nil, err
 	}
 	s.written = s.mem.seq
 	if dirty || s.needsCompaction() {
 		if err := s.compact(); err != nil {
-			return nil, err
+			// Can't rewrite (read-only directory, bind-mounted file…):
+			// keep going with the file as it is. Skipped lines stay
+			// skipped on every load; just make sure the next record
+			// starts on a fresh line.
+			s.logf("%v; appending to the file as it is", err)
+			s.retryAfter = time.Now().Add(repairBackoff)
+			if s.f, err = s.openAppend(); err != nil {
+				return nil, err
+			}
+			if endsMidLine {
+				if err := s.writeAll([]byte{'\n'}); err != nil {
+					s.f.Close()
+					return nil, err
+				}
+			}
 		}
-	} else if s.f, err = openAppend(path); err != nil {
+	} else if s.f, err = s.openAppend(); err != nil {
 		return nil, err
 	}
 	go s.writer()
 	return s, nil
 }
 
-func openAppend(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+// openAppend opens the file for appending, creating it if needed (and then
+// syncing the directory so the new entry survives a crash). It refuses to
+// follow a symlink.
+func (s *File) openAppend() (*os.File, error) {
+	_, statErr := os.Lstat(s.path)
+	created := errors.Is(statErr, fs.ErrNotExist)
+	f, err := os.OpenFile(s.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|oNoFollow, s.mode)
 	if err != nil {
-		return nil, fmt.Errorf("history: open %s: %w", path, err)
+		return nil, fmt.Errorf("history: open %s: %w", s.path, err)
+	}
+	if created {
+		syncDir(filepath.Dir(s.path))
 	}
 	return f, nil
 }
 
-// load reads the file into memory. dirty reports lines that had to be
-// skipped or a missing final newline, either of which calls for a rewrite
-// before appending again.
-func (s *File) load() (dirty bool, err error) {
-	f, err := os.Open(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+// removeStaleTemps deletes temporary files left by a compaction that was
+// interrupted by a crash.
+func (s *File) removeStaleTemps() {
+	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(s.path), filepath.Base(s.path)+".compact-*"))
+	for _, m := range matches {
+		if err := os.Remove(m); err == nil {
+			s.logf("history: removed stale %s", m)
+		}
+	}
+}
+
+// load reads the file into memory. dirty reports skipped lines or a
+// missing final newline, either of which calls for a rewrite; endsMidLine
+// reports the latter on its own.
+func (s *File) load() (dirty, endsMidLine bool, err error) {
+	f, err := os.OpenFile(s.path, os.O_RDONLY|oNoFollow, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("history: open %s: %w", s.path, err)
+		return false, false, fmt.Errorf("history: open %s: %w", s.path, err)
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err == nil {
+		s.mode = fi.Mode().Perm()
+	}
 
 	r := bufio.NewReaderSize(f, 64<<10)
 	for lineNo := 1; ; lineNo++ {
 		line, err := readLine(r)
 		eof := errors.Is(err, io.EOF)
 		if eof && len(line) == 0 {
-			return dirty, nil
+			return dirty, endsMidLine, nil
 		}
 		s.lines++
 		switch {
@@ -109,24 +181,28 @@ func (s *File) load() (dirty bool, err error) {
 			dirty = true
 			continue
 		case err != nil && !eof:
-			return false, fmt.Errorf("history: read %s: %w", s.path, err)
+			return false, false, fmt.Errorf("history: read %s: %w", s.path, err)
 		case eof:
-			// No trailing newline: the last write was cut short. Appending
-			// now would fuse the next record onto this partial line, so the
-			// file must be rewritten first.
-			dirty = true
+			// No trailing newline: the last write was cut short.
+			// Appending now would fuse the next record onto this
+			// partial line, so the file must be rewritten (or at least
+			// get a newline) first.
+			dirty, endsMidLine = true, true
 		}
 		if len(bytes.TrimSpace(line)) > 0 {
 			var rec Record
-			if jerr := json.Unmarshal(line, &rec); jerr != nil || !valid(rec) {
+			if jerr := json.Unmarshal(line, &rec); jerr != nil {
 				s.logf("history: %s:%d: unreadable record, skipped", s.path, lineNo)
+				dirty = true
+			} else if verr := Valid(rec); verr != nil {
+				s.logf("history: %s:%d: %v, skipped", s.path, lineNo, verr)
 				dirty = true
 			} else {
 				s.mem.addLocked(rec) // not shared yet: no lock needed
 			}
 		}
 		if eof {
-			return dirty, nil
+			return dirty, endsMidLine, nil
 		}
 	}
 }
@@ -134,12 +210,17 @@ func (s *File) load() (dirty bool, err error) {
 var errLineTooLong = errors.New("line too long")
 
 // readLine returns the next line without its newline. A line longer than
-// maxLine is consumed and reported as errLineTooLong.
+// maxLine is consumed and reported as errLineTooLong. At the end of the
+// input it returns io.EOF, with the final line if it had no newline.
 func readLine(r *bufio.Reader) ([]byte, error) {
 	var buf []byte
 	for {
 		chunk, err := r.ReadSlice('\n')
-		if len(buf)+len(chunk) > maxLine {
+		content := len(buf) + len(chunk)
+		if err == nil {
+			content-- // the newline doesn't count
+		}
+		if content > maxLine {
 			for errors.Is(err, bufio.ErrBufferFull) {
 				_, err = r.ReadSlice('\n')
 			}
@@ -156,41 +237,41 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 	}
 }
 
-func valid(r Record) bool {
-	if NormalizeRoom(r.Room) == "" || r.Round <= 0 {
-		return false
-	}
-	switch r.Outcome {
-	case OutcomeWin, OutcomeLoss, OutcomeAborted:
-		return true
-	}
-	return false
-}
-
 // Append implements Store. It never blocks on I/O.
 //
 // The record is added to memory and enqueued under s.mu, so queue order
-// matches seq order. The writer relies on that: it sets written to the last
-// seq it wrote, which is only safe if no lower seq is still queued. If the
-// store is closed, or the queue is full, the record is kept in memory only
-// and logged.
+// matches seq order; the writer relies on that (see writer). If the store
+// is closed or the queue is full, the record is kept in memory only.
+// Invalid records (see Valid) are dropped.
 func (s *File) Append(r Record) {
+	if err := Valid(r); err != nil {
+		s.logf("history: dropping record: %v", err)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mem.mu.Lock()
 	seq := s.mem.addLocked(r)
-	rec := s.mem.rooms[NormalizeRoom(r.Room)]
-	stored := rec[len(rec)-1].rec
+	list := s.mem.rooms[NormalizeRoom(r.Room)]
+	stored := list[len(list)-1].rec
 	s.mem.mu.Unlock()
-	if s.closed {
-		s.logf("history: store closed, round %d of %s kept in memory only", r.Round, stored.Room)
-		return
+	if !s.closed {
+		select {
+		case s.queue <- entry{seq: seq, rec: stored}:
+			return
+		default:
+		}
 	}
-	select {
-	case s.queue <- entry{seq: seq, rec: stored}:
-	default:
-		s.logf("history: write queue full, round %d of %s kept in memory only", r.Round, stored.Room)
+	// Log the first drop and then every 100th, so a stalled disk doesn't
+	// also flood the log.
+	if s.dropped%100 == 0 {
+		why := "write queue full"
+		if s.closed {
+			why = "store closed"
+		}
+		s.logf("history: %s, round %d of %s kept in memory only (%d so far)", why, r.Round, stored.Room, s.dropped+1)
 	}
+	s.dropped++
 }
 
 // List implements Store.
@@ -198,10 +279,8 @@ func (s *File) List(room string, limit int) []Record { return s.mem.List(room, l
 
 // Close stops accepting writes, flushes queued records to disk and closes
 // the file. Records appended after Close stay in memory only. Later calls
-// return the first call's result.
+// wait for the same flush and return the same result.
 func (s *File) Close() error {
-	s.closeMu.Lock()
-	defer s.closeMu.Unlock()
 	s.mu.Lock()
 	if !s.closed {
 		s.closed = true
@@ -212,8 +291,15 @@ func (s *File) Close() error {
 	return s.err
 }
 
-// writer appends queued records, syncing after each batch, and compacts
-// the file when it has grown well past what is retained.
+// writer appends queued records in batches, syncing after each, and
+// rewrites the file when it is dirty or has grown well past what is
+// retained.
+//
+// written is advanced past every dequeued batch, even one whose write
+// failed: those records are in memory, and a failed write marks the file
+// dirty, so the repairing compaction (which writes every retained record
+// with seq <= written) puts them on disk. Records still queued have higher
+// seqs, so compaction never writes them twice.
 func (s *File) writer() {
 	defer close(s.done)
 	var buf bytes.Buffer
@@ -231,7 +317,15 @@ func (s *File) writer() {
 				break drain
 			}
 		}
+		s.written = batch[len(batch)-1].seq
+		if s.dirty {
+			// The file still needs repairing: rewriting it from memory
+			// includes this batch.
+			s.maybeCompact()
+			continue
+		}
 		buf.Reset()
+		n := 0
 		for _, e := range batch {
 			b, err := json.Marshal(e.rec)
 			if err != nil {
@@ -240,53 +334,68 @@ func (s *File) writer() {
 			}
 			buf.Write(b)
 			buf.WriteByte('\n')
+			n++
 		}
-		if err := s.write(buf.Bytes()); err != nil {
-			s.logf("history: %v", err)
-			s.setErr(err)
+		if err := s.writeAll(buf.Bytes()); err != nil {
+			s.logf("%v; will rewrite the file", err)
+			s.dirty = true
+			s.maybeCompact()
 			continue
 		}
-		s.lines += len(batch)
-		s.written = batch[len(batch)-1].seq
+		s.lines += n
 		if s.needsCompaction() {
-			if err := s.compact(); err != nil {
-				s.logf("history: %v", err)
-				s.setErr(err)
-			}
+			s.maybeCompact()
+		}
+	}
+	if s.dirty {
+		s.retryAfter = time.Time{} // last chance: try now
+		s.maybeCompact()
+		if s.dirty {
+			s.err = fmt.Errorf("history: %s could not be repaired after a failed write; recent rounds may be missing from it", s.path)
 		}
 	}
 	if s.f != nil {
-		if err := s.f.Sync(); err != nil {
-			s.setErr(fmt.Errorf("history: sync %s: %w", s.path, err))
+		if err := s.f.Sync(); err != nil && s.err == nil {
+			s.err = fmt.Errorf("history: sync %s: %w", s.path, err)
 		}
-		if err := s.f.Close(); err != nil {
-			s.setErr(fmt.Errorf("history: close %s: %w", s.path, err))
+		if err := s.f.Close(); err != nil && s.err == nil {
+			s.err = fmt.Errorf("history: close %s: %w", s.path, err)
 		}
 		s.f = nil
 	}
 }
 
-func (s *File) setErr(err error) {
-	if s.err == nil {
-		s.err = err
-	}
-}
-
-func (s *File) write(b []byte) error {
+// writeAll writes b to the file and syncs it.
+func (s *File) writeAll(b []byte) error {
 	if s.f == nil {
-		f, err := openAppend(s.path) // a previous compaction failed to reopen
+		f, err := s.openAppend() // a previous compaction failed to reopen
 		if err != nil {
 			return err
 		}
 		s.f = f
 	}
-	if _, err := s.f.Write(b); err != nil {
+	if _, err := s.writeFn(s.f, b); err != nil {
 		return fmt.Errorf("history: write %s: %w", s.path, err)
 	}
 	if err := s.f.Sync(); err != nil {
 		return fmt.Errorf("history: sync %s: %w", s.path, err)
 	}
 	return nil
+}
+
+// maybeCompact rewrites the file unless a recent attempt failed. On
+// success the file is clean again.
+func (s *File) maybeCompact() {
+	if time.Now().Before(s.retryAfter) {
+		return
+	}
+	if err := s.compact(); err != nil {
+		s.logf("%v; retrying in %v", err, repairBackoff)
+		s.retryAfter = time.Now().Add(repairBackoff)
+		return
+	}
+	s.dirty = false
+	s.retryAfter = time.Time{}
 }
 
 // needsCompaction reports whether more than half the file's lines are
@@ -298,12 +407,9 @@ func (s *File) needsCompaction() bool {
 	return s.lines > 2*live
 }
 
-// compact atomically replaces the file with just the retained records that
-// have already been written (queued ones are appended afterwards as usual).
-//
-// Only seq <= written is snapshotted. Records above that are still in the
-// queue and the writer appends them to the new file afterwards. Including
-// them here would write each one twice.
+// compact atomically replaces the file with the retained records whose seq
+// is <= written. Records above that are still queued; the writer appends
+// them afterwards, so including them here would write them twice.
 func (s *File) compact() error {
 	recs := s.mem.snapshot(s.written)
 	dir := filepath.Dir(s.path)
@@ -312,45 +418,56 @@ func (s *File) compact() error {
 		return fmt.Errorf("history: compact: %w", err)
 	}
 	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	fail := func(err error) error {
+		tmp.Close()
+		return fmt.Errorf("history: compact: %w", err)
+	}
 	w := bufio.NewWriter(tmp)
-	enc := json.NewEncoder(w) // Encode adds the newline
+	n := 0
 	for _, r := range recs {
-		if err := enc.Encode(r); err != nil {
-			tmp.Close()
-			return fmt.Errorf("history: compact: %w", err)
+		b, err := json.Marshal(r)
+		if err != nil {
+			s.logf("history: compact: skipping round %d of %s: %v", r.Round, r.Room, err)
+			continue
 		}
+		w.Write(b)
+		w.WriteByte('\n')
+		n++
 	}
 	if err := w.Flush(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("history: compact: %w", err)
+		return fail(err)
 	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return fmt.Errorf("history: compact: %w", err)
+	if err := tmp.Chmod(s.mode); err != nil {
+		return fail(err)
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("history: compact: %w", err)
+		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("history: compact: %w", err)
 	}
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		return fmt.Errorf("history: compact: %w", err)
+	}
+	syncDir(dir) // persist the rename
 	if s.f != nil {
 		s.f.Close()
 		s.f = nil
 	}
-	if err := os.Rename(tmp.Name(), s.path); err != nil {
-		return fmt.Errorf("history: compact: %w", err)
-	}
-	if d, err := os.Open(dir); err == nil { // persist the rename
-		d.Sync()
-		d.Close()
-	}
-	s.lines = len(recs)
-	f, err := openAppend(s.path)
+	s.lines = n
+	f, err := s.openAppend()
 	if err != nil {
-		return err
+		return err // writeAll retries the open
 	}
 	s.f = f
 	return nil
+}
+
+// syncDir fsyncs a directory so a create or rename in it is durable. It is
+// best effort: some platforms can't sync directories.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
 }

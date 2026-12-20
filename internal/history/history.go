@@ -7,6 +7,8 @@ package history
 
 import (
 	"cmp"
+	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -26,7 +28,7 @@ const (
 	DefaultPerRoom = 50
 	// DefaultMaxRooms caps how many rooms' histories are kept; past it, the
 	// room whose latest round is oldest is forgotten.
-	DefaultMaxRooms = 2000
+	DefaultMaxRooms = 1000
 )
 
 // Person names a player as they were when the round ended.
@@ -70,10 +72,13 @@ type Store interface {
 	Close() error
 }
 
-// Options tunes retention. Zero values mean the defaults.
+// Options tunes retention and logging. Zero values mean the defaults.
 type Options struct {
 	PerRoom  int // rounds kept per room; <= 0 means DefaultPerRoom
 	MaxRooms int // rooms kept; <= 0 means DefaultMaxRooms
+	// Logf reports skipped or dropped records and I/O problems; nil means
+	// log.Printf.
+	Logf func(format string, args ...any)
 }
 
 func (o Options) withDefaults() Options {
@@ -82,6 +87,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxRooms <= 0 {
 		o.MaxRooms = DefaultMaxRooms
+	}
+	if o.Logf == nil {
+		o.Logf = log.Printf
 	}
 	return o
 }
@@ -108,11 +116,34 @@ func NewMemory(opts Options) *Memory {
 	return &Memory{opts: opts.withDefaults(), rooms: map[string][]entry{}}
 }
 
-// Append implements Store.
+// Append implements Store. Invalid records (see Valid) are dropped and
+// logged.
 func (m *Memory) Append(r Record) {
+	if err := Valid(r); err != nil {
+		m.opts.Logf("history: dropping record: %v", err)
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.addLocked(r)
+}
+
+// Valid reports why a record can't be stored, or nil if it can: it needs a
+// room code, a positive round number and a known outcome. The same check
+// applies when appending and when loading a file, so nothing that is
+// accepted is later skipped as unreadable.
+func Valid(r Record) error {
+	switch {
+	case NormalizeRoom(r.Room) == "":
+		return fmt.Errorf("round %d has no room", r.Round)
+	case r.Round <= 0:
+		return fmt.Errorf("room %s: bad round number %d", r.Room, r.Round)
+	}
+	switch r.Outcome {
+	case OutcomeWin, OutcomeLoss, OutcomeAborted:
+		return nil
+	}
+	return fmt.Errorf("room %s round %d: unknown outcome %q", r.Room, r.Round, r.Outcome)
 }
 
 // addLocked stores r (normalising its room and trimming retention) and
@@ -179,10 +210,11 @@ func (m *Memory) lenLocked() int {
 	return n
 }
 
-// snapshot returns retained records with seq <= upTo, oldest first by seq.
+// snapshot returns retained records with seq <= upTo, ordered by seq. It
+// copies under the read lock and sorts after releasing it, so appends wait
+// only for the copy.
 func (m *Memory) snapshot(upTo uint64) []Record {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	all := make([]entry, 0, m.lenLocked())
 	for _, l := range m.rooms {
 		for _, e := range l {
@@ -191,6 +223,7 @@ func (m *Memory) snapshot(upTo uint64) []Record {
 			}
 		}
 	}
+	m.mu.RUnlock()
 	slices.SortFunc(all, func(a, b entry) int { return cmp.Compare(a.seq, b.seq) })
 	out := make([]Record, len(all))
 	for i, e := range all {

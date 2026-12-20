@@ -11,11 +11,11 @@ import (
 
 func openT(t *testing.T, path string, opts Options) *File {
 	t.Helper()
+	opts.Logf = t.Logf
 	s, err := OpenFile(path, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.logf = t.Logf
 	return s
 }
 
