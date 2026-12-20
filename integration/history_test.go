@@ -240,6 +240,9 @@ func TestHistoryLeavingAfterRoundEnds(t *testing.T) {
 	tb.artists[1].waitFor(room.OutSystem, func(m msg) bool { return m.str("kind") == "leave" })
 	tb.artists[1].waitFor(room.OutSystem, func(m msg) bool { return m.str("kind") == "leave" })
 
+	// The "leave" notice goes out just before the removal is applied, so
+	// give the room a moment to finish it before checking nothing changed.
+	time.Sleep(50 * time.Millisecond)
 	after := roundsIn(t, store, "hleave", 1)[0]
 	if after.Outcome != history.OutcomeWin || after.Winner == nil || after.Winner.Name != before.Winner.Name ||
 		len(after.Points) != 3 || len(after.Artists) != 2 {
