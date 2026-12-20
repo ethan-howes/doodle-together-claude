@@ -185,13 +185,15 @@ function renderOverlay(st) {
 // ---------- round history ----------
 
 // The History panel lists the room's finished rounds, newest first, from
-// GET /api/rooms/{code}/history. It loads when opened and reloads when a
-// round ends while it is open. Everything is rendered with textContent:
-// names come from other players.
+// GET /api/rooms/{code}/history. It fetches on open and again whenever a
+// round ends while it is open. Text is always set with textContent (never
+// HTML) because names and words come from other players.
 const OUTCOME_LABEL = { win: "Won", loss: "Time's up", aborted: "Aborted" };
 let historyOpen = false;
 let historyReq = 0; // only the latest request may render
 
+// setHistoryOpen shows or hides the panel. Focus moves into it on open and
+// returns to the History button on close if it was inside the panel.
 function setHistoryOpen(open) {
   historyOpen = open;
   $("history-panel").classList.toggle("hidden", !open);
