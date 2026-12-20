@@ -77,6 +77,21 @@ Today all game state lives in memory. When a round ends, players see a results o
 - No access control on history beyond knowing the room code (same trust model as joining).
 - No pagination beyond `limit`.
 
+## Interface Contract (what the specs assert)
+
+**History record (JSON):**
+```json
+{"room":"ABCD","round":1,"word":"tractor","outcome":"win",
+ "startedAt":"2026-12-20T12:00:00Z","endedAt":"2026-12-20T12:00:31Z","durationMs":31000,
+ "artists":[{"id":"p1","name":"Ann"},{"id":"p2","name":"Bob"}],
+ "winner":{"id":"p3","name":"Cat"},
+ "points":[{"id":"p3","name":"Cat","points":100},{"id":"p1","name":"Ann","points":50},{"id":"p2","name":"Bob","points":50}]}
+```
+- `winner` is **omitted** (not `null`) unless `outcome` is `win`. `points` and `artists` are always arrays, `[]` when empty (never `null`).
+- The response to `GET /api/rooms/{code}/history` is `{"room":"ABCD","rounds":[...]}`, newest first. `limit` must be an integer from 1 to 50. Anything else (`0`, `51`, `-1`, `x`) returns **400**, not a clamped value.
+
+**History panel DOM:** `#history-btn` (top bar), `#history-panel` (hidden when closed), `#history-close`, `#history-empty` ("No rounds played yet", hidden when there are rows), and `#history-list` with one `li` per round. Each `li` contains the text "Round N", the word, the outcome label (`Won` / `Time's up` / `Aborted`), the artists' names, the winner's name, and a `<time>` element showing local `HH:MM`.
+
 ## Design Considerations
 
 - The panel reuses the existing `.panel` styling and opens as an overlay-style drawer over the canvas area, so it doesn't shrink the drawing surface.

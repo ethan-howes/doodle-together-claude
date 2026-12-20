@@ -96,6 +96,7 @@ PRD: `tasks/prd-round-history.md` (approved 2026-12-20). Integration branch: `st
 - `game.RoundResult` gains `StartedAt`/`EndedAt`. The room snapshots the artists at round start and appends a record in `roundEnded`.
 - `room.Config.History` and `Hub.History()`. `GET /api/rooms/{code}/history?limit=N`.
 - The `-history-file` flag (default `data/history.jsonl`) closes the store after `hub.Shutdown`. `data/` is gitignored.
+- Playwright `webServer` passes a throwaway `-history-file` (H1 review finding #1; it can't be added before the flag exists).
 - Integration tests for win, loss and abort records, no duplicate on resume, and the API (400/empty/limit).
 
 ### H4: UI
