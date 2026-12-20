@@ -78,7 +78,7 @@ PRD: `tasks/prd-round-history.md` (approved 2026-12-20). Integration branch: `st
 
 | # | Milestone | Branch | User stories | Status |
 |---|-----------|--------|--------------|--------|
-| H1 | Playwright harness, test-only timing flags, failing specs | `milestone/e2e-harness` | US-001..US-004 (specs) | in progress |
+| H1 | Playwright harness, test-only timing flags, failing specs | `milestone/e2e-harness` | US-001..US-004 (specs) | done (PR #1) |
 | H2 | `internal/history` store: memory + JSONL file, retention, compaction, flush on close | `milestone/history-store` | US-002 | todo |
 | H3 | Wire history into game/room, `/api/rooms/{code}/history`, `-history-file` flag | `milestone/history-wiring` | US-001, US-002, US-003 | todo |
 | H4 | In-game History panel | `milestone/history-ui` | US-004 | todo |
