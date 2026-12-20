@@ -204,7 +204,10 @@ func (r *Room) advanceAt(now time.Time) bool {
 }
 
 // roundStarted clears the canvas and tells everyone their new role (and the
-// artists the word).
+// artists the word). It also captures the round's artists and every
+// player's name now, not when the round ends: an artist who leaves
+// mid-round is already gone from the game by then, but must still be
+// named in the history record.
 func (r *Room) roundStarted() {
 	r.roundArtists = nil
 	r.roundNames = map[string]string{}
@@ -226,7 +229,9 @@ func (r *Room) roundStarted() {
 // This is the one place every round end (win, timeout, abort) passes
 // through, exactly once per round, so it is where the round is recorded
 // in history. (A resuming player is re-sent round_over by resume, which
-// doesn't come through here.)
+// doesn't come through here.) The record is appended after the broadcast
+// so players see round_over without waiting on the store; Append never
+// blocks anyway.
 func (r *Room) roundEnded(res *game.RoundResult) {
 	for _, p := range r.game.Players() {
 		r.endStrokes(p.ID)
@@ -237,7 +242,8 @@ func (r *Room) roundEnded(res *game.RoundResult) {
 }
 
 // historyRecord describes a finished round for the history store. Points
-// are listed highest first, then by name.
+// are listed highest first, then by name. Names come from the game while
+// the player is still in it, and otherwise from the round-start snapshot.
 func (r *Room) historyRecord(res *game.RoundResult) history.Record {
 	name := func(id string) string {
 		if p, ok := r.game.Player(id); ok {

@@ -153,7 +153,7 @@ type Room struct {
 	// Who played the current round, captured when it started, so its
 	// history record can name an artist who has since left.
 	roundArtists []history.Person
-	roundNames   map[string]string // player ID -> name
+	roundNames   map[string]string // player ID -> name at round start
 	stopping     bool              // server shutdown: exit the run loop
 	slow         []*client         // clients kicked for a full queue, removed after the current event
 }

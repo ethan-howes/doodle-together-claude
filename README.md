@@ -21,12 +21,39 @@ Requires Go 1.26+. The frontend is plain HTML/CSS/JS embedded in the binary, so 
 - **Scoring:** +100 for the guesser who gets it, +50 for each artist. If the 90-second timer runs out, the word is revealed and nobody scores.
 - **Refreshing or losing your connection** keeps your seat, role and score for 30 seconds. The page rejoins automatically.
 
+## Round history
+
+Each finished round (won, timed out or aborted) is recorded for its room. The newest 50 rounds per room are kept.
+
+- **Storage:** records are appended to a JSON Lines file given by `-history-file`, which defaults to `data/history.jsonl` (created with owner-only permissions). Pass `-history-file ""` to keep history in memory only, so it is lost on restart. The `data/` directory is git-ignored.
+- **Reading it:** `GET /api/rooms/{code}/history` returns the room's rounds, newest first. The optional `limit` must be a whole number from 1 to 50; anything else is a `400`. Requests are rate-limited per IP (`429` when exceeded). Anyone who knows a room code can read its history.
+
+```sh
+curl 'http://localhost:8080/api/rooms/ABCD/history?limit=1'
+```
+
+```json
+{"room":"ABCD","rounds":[
+  {"room":"ABCD","round":1,"word":"tractor","outcome":"win",
+   "startedAt":"2026-12-20T12:00:00Z","endedAt":"2026-12-20T12:00:31Z","durationMs":31000,
+   "artists":[{"id":"p1","name":"Ann"},{"id":"p2","name":"Bob"}],
+   "winner":{"id":"p3","name":"Cat"},
+   "points":[{"id":"p3","name":"Cat","points":100},{"id":"p1","name":"Ann","points":50},{"id":"p2","name":"Bob","points":50}]}
+]}
+```
+
+`outcome` is `win`, `loss` (time ran out) or `aborted`. `winner` is omitted unless the outcome is `win`, and `points` and `artists` are always arrays.
+
+The in-game **History** button (top bar) opens a panel that lists the room's rounds in the same order.
+
 ## Test it
 
 ```sh
 make verify   # build + go vet + gofmt check + go test -race ./...
 make e2e      # plays two full rounds in three headless Chrome browsers (needs Chrome)
 ```
+
+The server has two test-only flags, `-round` and `-intermission`, which set the round length and the pause between rounds (defaults 90s and 6s). The Playwright specs run the real binary with `-round 10s -intermission 4s` so they can finish quickly. Leave both at their defaults for a real game.
 
 What the tests cover:
 

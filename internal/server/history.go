@@ -12,8 +12,8 @@ import (
 	"doodle-together/internal/room"
 )
 
-// MaxHistoryLimit is the most rounds one history request can return (all
-// that a room retains).
+// MaxHistoryLimit is the largest limit a history request may ask for, and
+// so the most rounds one request can return: all a room retains by default.
 const MaxHistoryLimit = history.DefaultPerRoom
 
 // historyResponse is the body of GET /api/rooms/{code}/history.
@@ -22,9 +22,15 @@ type historyResponse struct {
 	Rounds []history.Record `json:"rounds"` // newest first; never null
 }
 
-// historyHandler serves a room's finished rounds as JSON. Anyone who
-// knows a room code can read its history (as anyone can join it), so
-// requests are rate-limited per client IP to make guessing codes slow.
+// historyHandler serves a room's finished rounds as JSON, newest first.
+// The optional ?limit= query must be a whole number from 1 to
+// MaxHistoryLimit; anything else is a 400 rather than being clamped.
+// Replies are 400 for a bad room code, 429 when rate-limited, and 200
+// otherwise (an unknown room is 200 with an empty list).
+//
+// Anyone who knows a room code can read its history (as anyone can join
+// it), so requests are rate-limited per client IP to make guessing codes
+// slow.
 func historyHandler(store history.Store, limiter *ipLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -59,14 +65,18 @@ func historyHandler(store history.Store, limiter *ipLimiter) http.HandlerFunc {
 	}
 }
 
+// writeJSONError replies with status and {"error": msg}. Headers set by the
+// caller before it are kept.
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-// clientIP is the connection's remote address. Proxy headers such as
-// X-Forwarded-For are ignored, since clients can set them freely; behind
-// a reverse proxy all clients therefore share one limit.
+// clientIP is the connection's remote address (port removed). Proxy
+// headers such as X-Forwarded-For are deliberately ignored: a client can
+// set them to any value, so trusting them would let anyone dodge the
+// limit. The cost is that behind a reverse proxy all clients share one
+// limit.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -95,7 +105,8 @@ func newIPLimiter(rate, burst float64) *ipLimiter {
 	return &ipLimiter{rate: rate, burst: burst, buckets: map[string]*ipBucket{}}
 }
 
-// allow spends one of ip's tokens if it has any.
+// allow spends one of ip's tokens and reports true, or reports false if
+// the bucket is empty. Each new IP starts with a full bucket.
 func (l *ipLimiter) allow(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

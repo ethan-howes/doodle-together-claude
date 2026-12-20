@@ -55,7 +55,8 @@ func NewHub(cfg Config) *Hub {
 	return &Hub{cfg: cfg.withDefaults(), rooms: make(map[string]*Room)}
 }
 
-// History returns the store finished rounds are recorded in.
+// History returns the store finished rounds are recorded in: Config.History,
+// or the default in-memory store if none was set.
 func (h *Hub) History() history.Store { return h.cfg.History }
 
 // NormalizeCode upper-cases a room code and checks it is 1–12 ASCII letters
