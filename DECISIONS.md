@@ -56,3 +56,10 @@ Judgment calls I made while building autonomously, with the reasoning, so they c
 - **Tokens are 128-bit random hex**, sent as a query parameter on the WebSocket URL. That's fine for a game (encrypted under HTTPS). They're bearer secrets for a game seat, not authentication.
 - **Resuming an expired session** (grace period over) joins as a *new* player if the name is free. The welcome is flagged `sessionExpired` and the client tells the user they're a new player (score reset). That beats refusing outright, which would just send the user to the join screen to type the same thing again.
 - **A player offline when a round started** has no role in it. If they come back mid-round they become a guesser, the same as a brand-new mid-round joiner, so they can play and win instead of watching.
+
+## Hardening (M7)
+- **Message rate limit per connection:** 300 msgs/s, burst 600, enforced in the reader goroutine before anything reaches the room. That's roughly 10× what a fast pen sends (one points batch per 30ms per active stroke). A client over it is disconnected (1008) rather than having messages dropped. Silently dropping stroke messages would make that client's canvas diverge.
+- **Chat rate limit per player:** 3/s, burst 8 (generous, so a fast guesser rattling off guesses isn't cut off). Excess lines are refused with a "slow down" notice. The connection stays.
+- **Caps:** 16 players per room, counting offline players still within their grace period, whose seats are reserved. Resuming a seat is always allowed. and 500 live rooms per server. Both are configurable. Empty rooms close 30s after their last player is removed.
+- **Graceful shutdown:** on SIGINT/SIGTERM the HTTP server stops accepting, then every room closes its clients with 1001 "going away". The browser treats that like a dropped connection and reconnects with backoff. Room state is in memory, so after a restart players come back as new players (and are told their session expired). Persisting rooms across restarts was out of scope.
+- **Not verified on a real phone.** Touch input uses Pointer Events (tested via Chrome's mouse emulation) and the mobile layout was only reviewed in CSS.

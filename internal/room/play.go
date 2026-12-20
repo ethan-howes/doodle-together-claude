@@ -26,6 +26,9 @@ func (r *Room) join(name string, nameErr error, token string, c *client) error {
 	if nameErr != nil {
 		return nameErr
 	}
+	if len(r.game.Players()) >= r.cfg.MaxPlayers {
+		return fmt.Errorf("this room is full (%d players)", r.cfg.MaxPlayers)
+	}
 	expired := token != "" // asked to resume, but that session is gone
 	for _, p := range r.game.Players() {
 		if strings.EqualFold(p.Name, name) {
@@ -120,6 +123,7 @@ func (r *Room) removePlayer(id string) {
 		delete(r.clients, id)
 	}
 	delete(r.offline, id)
+	delete(r.chatLimit, id)
 	delete(r.sessions, r.tokens[id])
 	delete(r.tokens, id)
 	r.endStrokes(id)

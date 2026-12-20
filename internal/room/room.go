@@ -30,6 +30,16 @@ type Config struct {
 	// ReconnectGrace is how long a disconnected player keeps their slot,
 	// role and score before being removed (default 30s).
 	ReconnectGrace time.Duration
+	// MaxPlayers caps players per room (default 16); MaxRooms caps live
+	// rooms per hub (default 500).
+	MaxPlayers int
+	MaxRooms   int
+	// MsgRate/MsgBurst limit messages per connection (default 300/s,
+	// burst 600: far above what a real pen produces). A client that
+	// exceeds it is disconnected. ChatRate/ChatBurst limit chat lines per
+	// player (default 3/s, burst 8); excess lines are refused.
+	MsgRate, MsgBurst   float64
+	ChatRate, ChatBurst float64
 	// NewWords creates each room's word source (default: a shuffled deck
 	// of the embedded list).
 	NewWords func() game.WordSource
@@ -54,6 +64,18 @@ func (c Config) withDefaults() Config {
 	}
 	if c.Now == nil {
 		c.Now = d.Now
+	}
+	if c.MaxPlayers <= 0 {
+		c.MaxPlayers = 16
+	}
+	if c.MaxRooms <= 0 {
+		c.MaxRooms = 500
+	}
+	if c.MsgRate <= 0 || c.MsgBurst <= 0 {
+		c.MsgRate, c.MsgBurst = 300, 600
+	}
+	if c.ChatRate <= 0 || c.ChatBurst <= 0 {
+		c.ChatRate, c.ChatBurst = 3, 8
 	}
 	if c.ReconnectGrace <= 0 {
 		c.ReconnectGrace = 30 * time.Second
@@ -85,8 +107,9 @@ type (
 		c       *client
 		reply   chan error
 	}
-	leaveEvent struct{ c *client }
-	msgEvent   struct {
+	leaveEvent    struct{ c *client }
+	shutdownEvent struct{}
+	msgEvent      struct {
 		c    *client
 		data []byte
 	}
@@ -117,7 +140,10 @@ type Room struct {
 	sessions map[string]string    // token -> player ID
 	tokens   map[string]string    // player ID -> token
 	offline  map[string]time.Time // player ID -> when they disconnected
-	slow     []*client            // clients kicked for a full queue, removed after the current event
+
+	chatLimit map[string]*bucket // player ID -> chat rate limiter
+	stopping  bool               // server shutdown: exit the run loop
+	slow      []*client          // clients kicked for a full queue, removed after the current event
 }
 
 func newRoom(code string, cfg Config, hub *Hub) *Room {
@@ -133,6 +159,7 @@ func newRoom(code string, cfg Config, hub *Hub) *Room {
 		sessions:   make(map[string]string),
 		tokens:     make(map[string]string),
 		offline:    make(map[string]time.Time),
+		chatLimit:  make(map[string]*bucket),
 		canvas:     NewCanvas(),
 		emptySince: cfg.Now(),
 	}
@@ -165,6 +192,11 @@ func (r *Room) run() {
 			r.safely(r.tick)
 		}
 		r.dropSlow()
+		if r.stopping {
+			r.hub.remove(r)
+			close(r.closed)
+			return
+		}
 		if r.game.Phase() == game.PhaseLobby {
 			deadline.Reset(time.Hour)
 		} else {
@@ -205,6 +237,13 @@ func (r *Room) handle(ev any) {
 		ev.reply <- r.join(ev.name, ev.nameErr, ev.token, ev.c)
 	case leaveEvent:
 		r.leave(ev.c)
+	case shutdownEvent:
+		// Tell every client the server is going away (1001): clients treat
+		// that as a dropped connection and reconnect once it's back.
+		for _, c := range r.clients {
+			c.kick(websocket.StatusGoingAway, "server restarting")
+		}
+		r.stopping = true
 	case msgEvent:
 		if r.clients[ev.c.playerID] != ev.c {
 			return // stale connection

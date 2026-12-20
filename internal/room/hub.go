@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -23,9 +24,29 @@ const (
 type Hub struct {
 	cfg Config
 
-	mu    sync.Mutex
-	rooms map[string]*Room
+	mu      sync.Mutex
+	rooms   map[string]*Room
+	closing bool
+	conns   sync.WaitGroup // live ServeWS handlers; only Add-ed while !closing
 }
+
+// track registers a connection handler unless the hub is shutting down.
+func (h *Hub) track() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing {
+		return false
+	}
+	h.conns.Add(1)
+	return true
+}
+
+// ErrServerFull and ErrShuttingDown are returned to clients that can't
+// get a room.
+var (
+	ErrServerFull   = errors.New("the server is full, try again later")
+	ErrShuttingDown = errors.New("the server is restarting, try again in a moment")
+)
 
 // NewHub creates a hub whose rooms use cfg (zero fields take defaults).
 func NewHub(cfg Config) *Hub {
@@ -72,16 +93,65 @@ func (h *Hub) RoomCount() int {
 }
 
 // getOrCreate returns the live room for code, starting one if needed.
-func (h *Hub) getOrCreate(code string) *Room {
+func (h *Hub) getOrCreate(code string) (*Room, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closing {
+		return nil, ErrShuttingDown
+	}
 	r, ok := h.rooms[code]
 	if !ok {
+		if len(h.rooms) >= h.cfg.MaxRooms {
+			return nil, ErrServerFull
+		}
 		r = newRoom(code, h.cfg, h)
 		h.rooms[code] = r
 		go r.run()
 	}
-	return r
+	return r, nil
+}
+
+// Shutdown closes every room, telling all clients the server is going
+// away, and refuses new joins. It waits for the rooms to finish or for ctx
+// to end. Call it after http.Server.Shutdown, which does not track
+// WebSocket connections (they are hijacked).
+func (h *Hub) Shutdown(ctx context.Context) error {
+	h.mu.Lock()
+	h.closing = true
+	rooms := make([]*Room, 0, len(h.rooms))
+	for _, r := range h.rooms {
+		rooms = append(rooms, r)
+	}
+	h.mu.Unlock()
+	for _, r := range rooms {
+		select {
+		case r.inbox <- shutdownEvent{}:
+		case <-r.closed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for _, r := range rooms {
+		select {
+		case <-r.closed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	// The rooms have kicked their clients; wait until every connection has
+	// actually sent its close frame, so players see "going away" (1001)
+	// rather than an abrupt drop when the process exits.
+	done := make(chan struct{})
+	go func() {
+		h.conns.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // remove unregisters r; called by the room goroutine as it shuts down.
@@ -97,7 +167,10 @@ func (h *Hub) remove(r *Room) {
 // flight, a fresh room is created and the join retried.
 func (h *Hub) join(ctx context.Context, code string, ev joinEvent) (*Room, error) {
 	for {
-		r := h.getOrCreate(code)
+		r, err := h.getOrCreate(code)
+		if err != nil {
+			return nil, err
+		}
 		ev.reply = make(chan error, 1)
 		if !r.post(ev) {
 			continue
@@ -127,6 +200,14 @@ func (h *Hub) ServeWS(w http.ResponseWriter, req *http.Request) {
 	conn.SetReadLimit(maxMessageSize)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	c := newClient(conn)
+	if !h.track() {
+		c.enqueue(mustMarshal(ErrorMsg{Type: OutError, Message: ErrShuttingDown.Error()}))
+		c.kick(websocket.StatusGoingAway, "server restarting")
+		c.writeLoop(ctx)
+		return
+	}
+	defer h.conns.Done()
 
 	q := req.URL.Query()
 	code, err := NormalizeCode(q.Get("room"))
@@ -136,7 +217,9 @@ func (h *Hub) ServeWS(w http.ResponseWriter, req *http.Request) {
 	if len(token) > 64 {
 		token = ""
 	}
-	c := newClient(conn)
+	if err == nil && nameErr != nil && token == "" {
+		err = nameErr // refuse before creating a room for a join that can't succeed
+	}
 	var r *Room
 	if err == nil {
 		r, err = h.join(ctx, code, joinEvent{name: name, nameErr: nameErr, token: token, c: c})
@@ -153,9 +236,16 @@ func (h *Hub) ServeWS(w http.ResponseWriter, req *http.Request) {
 		defer close(writerDone)
 		c.writeLoop(ctx)
 	}()
+	// Rate-limit in the reader, before anything reaches the room: a
+	// flooding client is cut off without costing the room any work.
+	limit := newBucket(h.cfg.MsgRate, h.cfg.MsgBurst)
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
+			break
+		}
+		if !limit.allow(time.Now()) {
+			c.kick(websocket.StatusPolicyViolation, "rate limit exceeded")
 			break
 		}
 		if !r.post(msgEvent{c: c, data: data}) {

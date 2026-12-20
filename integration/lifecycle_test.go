@@ -97,7 +97,7 @@ func TestRoomShutdownAndRecreate(t *testing.T) {
 }
 
 func TestConcurrentJoins(t *testing.T) {
-	ts, hub := newTestServer(t, room.Config{})
+	ts, hub := newTestServer(t, room.Config{MaxPlayers: 50})
 	const n = 30
 	var wg sync.WaitGroup
 	ids := make(chan string, n)

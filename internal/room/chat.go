@@ -22,6 +22,15 @@ func (r *Room) chat(c *client, raw string) {
 		r.sendError(c, "message too long")
 		return
 	}
+	lim := r.chatLimit[c.playerID]
+	if lim == nil {
+		lim = newBucket(r.cfg.ChatRate, r.cfg.ChatBurst)
+		r.chatLimit[c.playerID] = lim
+	}
+	if !lim.allow(r.cfg.Now()) {
+		r.sendError(c, "slow down! (too many messages)")
+		return
+	}
 	// Settle any due timeout first, and judge the guess at that same
 	// instant, so a guess can never race an unannounced timeout.
 	now := r.cfg.Now()
