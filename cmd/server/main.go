@@ -1,6 +1,9 @@
 // Command server runs the Doodle Together game server.
 //
-//	server [-addr :8080]
+//	server [-addr :8080] [-round 90s] [-intermission 6s]
+//
+// -round and -intermission exist mainly so browser tests can play short
+// rounds; leave them at their defaults for real games.
 //
 // On SIGINT/SIGTERM it stops accepting connections, tells every connected
 // player the server is going away (their browsers reconnect when it's back),
@@ -24,9 +27,17 @@ import (
 
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
+	roundDur := flag.Duration("round", 0, "round length (0 = default 90s)")
+	intermission := flag.Duration("intermission", 0, "pause between rounds (0 = default 6s)")
 	flag.Parse()
+	if *roundDur < 0 || *intermission < 0 {
+		log.Fatal("-round and -intermission must not be negative")
+	}
 
-	hub := room.NewHub(room.DefaultConfig())
+	cfg := room.DefaultConfig()
+	cfg.RoundDuration = *roundDur
+	cfg.Intermission = *intermission
+	hub := room.NewHub(cfg)
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           server.NewHandler(hub),
