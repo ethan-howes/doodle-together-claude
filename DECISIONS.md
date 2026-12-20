@@ -63,3 +63,14 @@ Judgment calls I made while building autonomously, with the reasoning, so they c
 - **Caps:** 16 players per room, counting offline players still within their grace period, whose seats are reserved. Resuming a seat is always allowed. and 500 live rooms per server. Both are configurable. Empty rooms close 30s after their last player is removed.
 - **Graceful shutdown:** on SIGINT/SIGTERM the HTTP server stops accepting, then every room closes its clients with 1001 "going away". The browser treats that like a dropped connection and reconnects with backoff. Room state is in memory, so after a restart players come back as new players (and are told their session expired). Persisting rooms across restarts was out of scope.
 - **Not verified on a real phone.** Touch input uses Pointer Events (tested via Chrome's mouse emulation) and the mobile layout was only reviewed in CSS.
+
+## Round-history persistence (feature 2, built unattended)
+PRD clarifying questions, answered by me because the user was away:
+- **Q1 What is persisted? → completed rounds only** (room, round number, word, outcome win/timeout/abort, artists, winner, points awarded, start/end times). No stroke data or chat. Drawings would make the store huge, and chat is noisy and more privacy-sensitive.
+- **Q2 Storage → an append-only JSON Lines file using only the stdlib** (`-history-file`, default `data/history.jsonl`; empty string disables it). SQLite would add either cgo or a large pure-Go dependency for what is an append-and-read-recent workload. JSONL is human-readable and easy to compact.
+- **Q3 Who sees it? → players in the room, via an in-game "History" panel**, plus a read-only `GET /api/rooms/{code}/history` JSON endpoint. History is keyed by room code, so it is still there if the room is reopened after a restart.
+- **Q4 Retention → the last 50 rounds per room**, compacted at startup and when the file grows past 2× the live record count. That keeps the file bounded without a background job.
+- **Q5 Testing** → the CLAUDE.md workflow asks for Playwright specs per user story. The existing browser test is Go/chromedp (an M5 decision). I'm adding Playwright alongside it in `e2e/`, as the workflow requires, and leaving the chromedp test untouched.
+- **Q6 Aborted rounds are recorded** (outcome `aborted`, no points), so the history shows every round that started.
+- **Q7 Test-only flags** `-round` / `-intermission` on the server binary let the Playwright `webServer` play short rounds.
+- **Process:** the user said they'd be away "for a while", which under CLAUDE.md is the limited-time case, so I stopped after the PRD for approval. The user approved the PRD as written on 2026-12-20, including assumptions A1–A7, and said to build without stopping. From then on, every milestone ran unattended.
