@@ -1,12 +1,15 @@
 // Shared helpers for the Playwright specs: join players, play rounds.
 const { expect } = require('@playwright/test');
 
-let counter = 0;
-/** uniqueRoom returns a fresh room code so parallel specs never share a room. */
+/**
+ * uniqueRoom returns a fresh room code (prefix + time + randomness, at most
+ * 12 chars) so parallel specs, and runs against a reused history file,
+ * never share a room.
+ */
 function uniqueRoom(prefix) {
-  counter++;
-  const rnd = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return (prefix + rnd + counter).replace(/[^A-Z0-9]/gi, '').slice(0, 12).toUpperCase();
+  const time = Date.now().toString(36).slice(-5);
+  const rnd = Math.random().toString(36).slice(2, 6);
+  return (prefix + time + rnd).replace(/[^a-z0-9]/gi, '').slice(0, 12).toUpperCase();
 }
 
 /**
@@ -78,4 +81,19 @@ async function fetchHistory(request, room, query = '') {
   return res.json();
 }
 
-module.exports = { uniqueRoom, joinPlayers, closeAll, roles, startGame, winRound, fetchHistory };
+/**
+ * historyWithRounds polls the API until the room has exactly n rounds (the
+ * record may land a moment after the result screen shows) and returns it.
+ */
+async function historyWithRounds(request, room, n) {
+  let h;
+  await expect
+    .poll(async () => {
+      h = await fetchHistory(request, room);
+      return h.rounds.length;
+    })
+    .toBe(n);
+  return h;
+}
+
+module.exports = { uniqueRoom, joinPlayers, closeAll, roles, startGame, winRound, fetchHistory, historyWithRounds };

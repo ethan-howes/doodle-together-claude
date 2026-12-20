@@ -1,32 +1,41 @@
 // US-004: the in-game History panel.
 const { test, expect } = require('@playwright/test');
-const { uniqueRoom, joinPlayers, closeAll, startGame, winRound } = require('./helpers');
+const { uniqueRoom, joinPlayers, closeAll, startGame, roles, winRound } = require('./helpers');
 
-test('panel shows an empty state, live-updates when a round ends, and closes', async ({ browser, baseURL }) => {
+test('panel shows an empty state, live-updates newest first, and closes', async ({ browser, baseURL }) => {
   const room = uniqueRoom('USD');
   const players = await joinPlayers(browser, baseURL, room, ['Ann', 'Bob', 'Cat']);
   try {
-    const page = players[0].page;
+    // Watch from the last player's screen; Start is pressed on the first's.
+    const page = players[2].page;
     await page.locator('#history-btn').click();
     const panel = page.locator('#history-panel');
     await expect(panel).toBeVisible();
     await expect(page.locator('#history-empty')).toHaveText('No rounds played yet');
     await expect(page.locator('#history-list li')).toHaveCount(0);
 
-    const r = await startGame(players);
-    const winner = await winRound(players, r);
+    const r1 = await startGame(players);
+    const winner = await winRound(players, r1);
 
     // The open panel picks up the new round without a manual refresh.
     const rows = page.locator('#history-list li');
     await expect(rows).toHaveCount(1);
     const row = rows.first();
     await expect(row).toContainText('Round 1');
-    await expect(row).toContainText(r.word);
+    await expect(row).toContainText(r1.word);
     await expect(row).toContainText('Won');
     await expect(row).toContainText(winner.name);
-    for (const a of r.artists) await expect(row).toContainText(a.name);
+    for (const a of r1.artists) await expect(row).toContainText(a.name);
     await expect(row.locator('time')).toHaveText(/^\d{2}:\d{2}$/);
     await expect(page.locator('#history-empty')).toBeHidden();
+
+    // Round 2 times out; it appears on top.
+    const r2 = await roles(players);
+    await expect(rows).toHaveCount(2, { timeout: 20_000 });
+    await expect(rows.first()).toContainText('Round 2');
+    await expect(rows.first()).toContainText(r2.word);
+    await expect(rows.first()).toContainText("Time's up");
+    await expect(rows.nth(1)).toContainText('Round 1');
 
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
@@ -39,8 +48,10 @@ test('panel shows an empty state, live-updates when a round ends, and closes', a
   }
 });
 
-test('names and words are rendered as text, not HTML', async ({ browser, baseURL }) => {
+test('names are rendered as text, not HTML', async ({ browser, baseURL }) => {
   const room = uniqueRoom('USD');
+  // With 3 players everyone is in the row (2 artists + the winner), so this
+  // doesn't depend on who draws first.
   const players = await joinPlayers(browser, baseURL, room, ['<b>x</b>', 'Bob', 'Cat']);
   try {
     const r = await startGame(players);

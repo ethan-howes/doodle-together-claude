@@ -30,8 +30,10 @@ func main() {
 	roundDur := flag.Duration("round", 0, "round length (0 = default 90s)")
 	intermission := flag.Duration("intermission", 0, "pause between rounds (0 = default 6s)")
 	flag.Parse()
-	if *roundDur < 0 || *intermission < 0 {
-		log.Fatal("-round and -intermission must not be negative")
+	for name, d := range map[string]time.Duration{"-round": *roundDur, "-intermission": *intermission} {
+		if d != 0 && d < time.Second {
+			log.Fatalf("%s must be 0 (default) or at least 1s", name)
+		}
 	}
 
 	cfg := room.DefaultConfig()
