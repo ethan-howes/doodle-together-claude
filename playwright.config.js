@@ -23,7 +23,7 @@ module.exports = defineConfig({
     // Build once (US-002 also launches this binary itself), then serve with
     // short rounds so specs finish quickly. `exec` lets Playwright's
     // teardown signal reach the server itself, not just the shell.
-    command: `go build -o .e2e-bin/server ./cmd/server && exec ./.e2e-bin/server -addr 127.0.0.1:${PORT} -round 10s -intermission 2s`,
+    command: `go build -o .e2e-bin/server ./cmd/server && exec ./.e2e-bin/server -addr 127.0.0.1:${PORT} -round 10s -intermission 4s`,
     url: `http://127.0.0.1:${PORT}/healthz`,
     reuseExistingServer: false,
     timeout: 120_000,

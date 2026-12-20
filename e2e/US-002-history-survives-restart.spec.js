@@ -14,7 +14,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const BIN = path.join(__dirname, '..', '.e2e-bin', 'server');
 
 async function startServer(historyFile) {
-  const proc = spawn(BIN, ['-addr', `127.0.0.1:${PORT}`, '-round', '10s', '-intermission', '2s', '-history-file', historyFile], { stdio: 'pipe' });
+  const proc = spawn(BIN, ['-addr', `127.0.0.1:${PORT}`, '-round', '10s', '-intermission', '4s', '-history-file', historyFile], { stdio: 'pipe' });
   let log = '';
   proc.stderr.on('data', (d) => (log += d));
   proc.stdout.on('data', (d) => (log += d));

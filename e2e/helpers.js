@@ -68,7 +68,10 @@ async function winRound(players, r) {
   const g = r.guessers[0];
   await g.page.locator('#chat-input').fill(r.word);
   await g.page.locator('#chat-input').press('Enter');
+  // The overlay is hidden while a round is playing, so requiring it to be
+  // visible proves this round ended (the title text alone may be stale).
   for (const p of players) {
+    await expect(p.page.locator('#overlay')).toBeVisible();
     await expect(p.page.locator('#overlay-title')).toContainText('got it');
   }
   return g;

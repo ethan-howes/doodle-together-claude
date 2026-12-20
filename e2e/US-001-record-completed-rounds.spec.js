@@ -11,6 +11,14 @@ test('a won round and a timed-out round each produce one complete record', async
     // Round 1: won.
     const r1 = await startGame(players);
     const winner = await winRound(players, r1);
+
+    // Reloading during the results screen resumes the session, and the
+    // server re-sends round_over. That must not record the round again
+    // (checked by the exact counts below). Reload straight away, while the
+    // intermission is still running.
+    await players[0].page.reload();
+    await expect(players[0].page.locator('#overlay-title')).toContainText('got it');
+
     let h = await historyWithRounds(request, room, 1);
     expect(h.room).toBe(room);
     const rec = h.rounds[0];
@@ -21,13 +29,6 @@ test('a won round and a timed-out round each produce one complete record', async
     expect(pts).toEqual({ [winner.name]: 100, [r1.artists[0].name]: 50, [r1.artists[1].name]: 50 });
     expect(Date.parse(rec.endedAt)).toBeGreaterThanOrEqual(Date.parse(rec.startedAt));
     expect(rec.durationMs).toBeGreaterThanOrEqual(0);
-
-    // Reloading during the results screen resumes the session, and the
-    // server re-sends round_over. That must not record the round again.
-    await players[0].page.reload();
-    await expect(players[0].page.locator('#overlay-title')).toContainText('got it');
-    await players[0].page.waitForTimeout(300);
-    h = await historyWithRounds(request, room, 1);
 
     // Round 2 starts by itself after the intermission; let it time out.
     const r2 = await roles(players);
