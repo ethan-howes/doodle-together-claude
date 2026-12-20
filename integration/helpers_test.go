@@ -5,9 +5,11 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +37,16 @@ type tclient struct {
 	conn *websocket.Conn
 	in   chan msg
 	id   string // player ID from the welcome message
+
+	mu  sync.Mutex
+	raw []string // every frame received, undecoded (for leak checks)
+}
+
+// rawFrames returns a copy of every frame received so far.
+func (c *tclient) rawFrames() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.raw...)
 }
 
 func newTestServer(t *testing.T, cfg room.Config) (*httptest.Server, *room.Hub) {
@@ -78,6 +90,9 @@ func dialRaw(t *testing.T, ts *httptest.Server, roomCode, name string, extra ...
 			if err != nil {
 				return
 			}
+			c.mu.Lock()
+			c.raw = append(c.raw, string(data))
+			c.mu.Unlock()
 			var m msg
 			if json.Unmarshal(data, &m) == nil {
 				c.in <- m
@@ -202,4 +217,57 @@ func (c *tclient) sendRaw(s string) {
 	if err := c.conn.Write(ctx, websocket.MessageText, []byte(s)); err != nil {
 		c.t.Fatalf("send: %v", err)
 	}
+}
+
+// table is a room with a round in progress, its clients grouped by role.
+type table struct {
+	all, artists, guessers []*tclient
+	word                   string // as seen by the artists
+}
+
+// startRound dials n players (P1..Pn) into code, has the first press Start,
+// and waits until everyone has the round-1 state.
+func startRound(t *testing.T, ts *httptest.Server, code string, n int) table {
+	t.Helper()
+	var tb table
+	for i := range n {
+		tb.all = append(tb.all, dial(t, ts, code, fmt.Sprintf("P%d", i+1)))
+	}
+	tb.all[0].send(map[string]any{"type": "start"})
+	for _, c := range tb.all {
+		st := c.waitFor(room.OutState, func(m msg) bool { return m.str("phase") == "playing" })
+		switch roleOf(st, c.id) {
+		case "artist":
+			tb.artists = append(tb.artists, c)
+			tb.word = st.str("word")
+		case "guesser":
+			tb.guessers = append(tb.guessers, c)
+		default:
+			t.Fatalf("%s has no role", c.id)
+		}
+	}
+	return tb
+}
+
+// roleOf finds a player's role in a state message.
+func roleOf(state msg, id string) string {
+	for _, raw := range state["players"].([]any) {
+		p := raw.(map[string]any)
+		if p["id"] == id {
+			r, _ := p["role"].(string)
+			return r
+		}
+	}
+	return ""
+}
+
+// others returns all clients except skip.
+func (tb table) others(skip *tclient) []*tclient {
+	var out []*tclient
+	for _, c := range tb.all {
+		if c != skip {
+			out = append(out, c)
+		}
+	}
+	return out
 }

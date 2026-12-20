@@ -12,6 +12,7 @@ const (
 	InStrokePoints = "stroke_points" // seq, pts
 	InStrokeEnd    = "stroke_end"    // seq
 	InClear        = "clear"         // clear the sender's own strokes
+	InStart        = "start"         // start the first round (lobby only)
 )
 
 // inbound is the union of all client→server fields. Seq is the sender's own
@@ -35,6 +36,8 @@ const (
 	OutStrokeEnd    = "stroke_end"
 	OutStrokeClear  = "stroke_clear"
 	OutError        = "error"
+	OutTick         = "tick"
+	OutRoundOver    = "round_over"
 )
 
 // Welcome is sent once to a client right after it joins.
@@ -46,15 +49,47 @@ type Welcome struct {
 
 // PlayerView is the public view of one player.
 type PlayerView struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Role string `json:"role"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Role      string `json:"role"` // "artist", "guesser" or "" (waiting)
+	Score     int    `json:"score"`
+	Connected bool   `json:"connected"`
 }
 
-// State describes the room as one particular client should see it.
+// State describes the room as one particular client should see it. It is
+// built per recipient because of Word: artists get it during the round,
+// everyone gets it once the round is over, and guessers otherwise only ever
+// see Hint, which shows just the shape of the word.
 type State struct {
-	Type    string       `json:"type"`
-	Players []PlayerView `json:"players"`
+	Type       string       `json:"type"`
+	Phase      string       `json:"phase"` // lobby | playing | round_over
+	Round      int          `json:"round"`
+	TimeLeftMs int64        `json:"timeLeftMs"`
+	Players    []PlayerView `json:"players"`
+	Word       string       `json:"word,omitempty"`
+	Hint       string       `json:"hint,omitempty"` // e.g. "_ _ _   _ _ _ _ _"
+	MinPlayers int          `json:"minPlayers"`
+	CanStart   bool         `json:"canStart"`
+}
+
+// Tick resynchronizes the countdown (clients interpolate between ticks).
+// Phase says which timer it is: the round ("playing") or the results
+// screen ("round_over").
+type Tick struct {
+	Type       string `json:"type"`
+	Phase      string `json:"phase"`
+	TimeLeftMs int64  `json:"timeLeftMs"`
+}
+
+// RoundOver announces the end of a round to everyone, revealing the word.
+type RoundOver struct {
+	Type       string         `json:"type"`
+	Round      int            `json:"round"`
+	Outcome    string         `json:"outcome"` // win | loss | aborted
+	Word       string         `json:"word"`
+	Winner     string         `json:"winner,omitempty"`
+	WinnerName string         `json:"winnerName,omitempty"`
+	Points     map[string]int `json:"points"`
 }
 
 // Snapshot carries the full stroke log, replacing whatever the client has.

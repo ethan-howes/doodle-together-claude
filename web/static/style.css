@@ -13,6 +13,10 @@ button:disabled { background: #9aa8c7; cursor: default; }
 .error { color: #c62828; min-height: 1.2em; margin: 0; }
 
 .topbar { display: flex; gap: 1rem; align-items: center; padding: .6rem 1rem; background: #fff; box-shadow: 0 1px 4px #0001; }
+.word { font-weight: 700; letter-spacing: .08em; font-size: 1.15rem; }
+.word .label { font-weight: 400; letter-spacing: 0; color: #6b7487; font-size: .9rem; margin-right: .4rem; }
+.timer { font-variant-numeric: tabular-nums; font-weight: 700; padding: .15rem .5rem; border-radius: 6px; background: #eef1f6; }
+.timer.low { background: #ffd8d8; color: #b71c1c; }
 .status { margin-left: auto; font-size: .85rem; color: #6b7487; }
 .layout { display: grid; grid-template-columns: 220px 1fr; gap: 1rem; padding: 1rem; align-items: start; }
 .panel { background: #fff; border-radius: 10px; padding: .8rem; box-shadow: 0 1px 4px #0001; }

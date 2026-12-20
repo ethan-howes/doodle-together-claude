@@ -198,6 +198,12 @@ func (c *Canvas) Snapshot() []Stroke {
 	return out
 }
 
+// Has reports whether player's stroke seq is on the canvas (finished or not).
+func (c *Canvas) Has(player string, seq uint32) bool {
+	_, ok := c.byID[StrokeID(player, seq)]
+	return ok
+}
+
 // Len reports the number of strokes on the canvas.
 func (c *Canvas) Len() int { return len(c.order) }
 

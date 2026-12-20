@@ -1,0 +1,182 @@
+package room
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/coder/websocket"
+
+	"doodle-together/internal/game"
+)
+
+// This file connects the room's event loop to the game state machine:
+// joining and leaving, starting rounds, the timer, and the per-recipient
+// state that keeps the secret word away from guessers.
+
+func (r *Room) join(name string, c *client) error {
+	for _, p := range r.game.Players() {
+		if strings.EqualFold(p.Name, name) {
+			return fmt.Errorf("the name %q is already taken in this room", name)
+		}
+	}
+	r.nextID++
+	id := fmt.Sprintf("p%d", r.nextID)
+	if err := r.game.AddPlayer(id, name); err != nil {
+		return err
+	}
+	c.playerID = id
+	r.clients[id] = c
+
+	r.sendTo(c, Welcome{Type: OutWelcome, You: id, Room: r.Code})
+	r.sendTo(c, Snapshot{Type: OutSnapshot, Strokes: r.canvas.Snapshot()})
+	r.broadcastState()
+	return nil
+}
+
+// leave handles a closed connection: the player is removed from the game.
+func (r *Room) leave(c *client) {
+	if r.clients[c.playerID] != c {
+		return // stale connection
+	}
+	r.removePlayer(c.playerID)
+}
+
+func (r *Room) removePlayer(id string) {
+	if c := r.clients[id]; c != nil {
+		c.kick(websocket.StatusNormalClosure, "left")
+		delete(r.clients, id)
+	}
+	r.endStrokes(id)
+	if res := r.game.RemovePlayer(id, r.cfg.Now()); res != nil {
+		r.roundEnded(res)
+	}
+	if len(r.game.Players()) == 0 {
+		r.emptySince = r.cfg.Now()
+	}
+	r.broadcastState()
+	r.lastPhase = r.game.Phase()
+}
+
+// endStrokes finishes any of the player's strokes still in progress.
+func (r *Room) endStrokes(id string) {
+	for _, sid := range r.canvas.EndAll(id) {
+		r.broadcast(StrokeEnd{Type: OutStrokeEnd, ID: sid}, "")
+	}
+}
+
+// isArtist reports whether the player may draw right now.
+func (r *Room) isArtist(id string) bool {
+	return r.game.Phase() == game.PhasePlaying && r.game.RoleOf(id) == game.RoleArtist
+}
+
+// requestStart starts the first round on a player's request. Later rounds
+// start automatically after each intermission.
+func (r *Room) requestStart(c *client) {
+	if r.game.Phase() != game.PhaseLobby {
+		r.sendError(c, "the game has already started")
+		return
+	}
+	if err := r.game.StartRound(r.cfg.Now()); err != nil {
+		r.sendError(c, fmt.Sprintf("need at least %d connected players to start", r.game.Config().MinPlayers()))
+		return
+	}
+	r.roundStarted()
+}
+
+// tick advances the game clock and keeps clients' countdowns in sync.
+func (r *Room) tick() {
+	ended, started := r.game.Tick(r.cfg.Now())
+	switch {
+	case ended != nil:
+		r.roundEnded(ended)
+		r.broadcastState()
+	case started:
+		r.roundStarted()
+	case r.game.Phase() != game.PhaseLobby:
+		r.broadcast(Tick{Type: OutTick, Phase: string(r.game.Phase()), TimeLeftMs: r.game.TimeLeft(r.cfg.Now()).Milliseconds()}, "")
+	default:
+		// Leaving the intermission for the lobby (not enough players).
+		if r.lastPhase != game.PhaseLobby {
+			r.broadcastState()
+		}
+	}
+	r.lastPhase = r.game.Phase()
+}
+
+// roundStarted clears the canvas and tells everyone their new role (and the
+// artists the word).
+func (r *Room) roundStarted() {
+	r.canvas.Reset()
+	r.broadcast(Snapshot{Type: OutSnapshot, Strokes: []Stroke{}}, "")
+	r.broadcastState()
+	r.lastPhase = r.game.Phase()
+}
+
+// roundEnded finishes in-flight strokes and reveals the word to everyone.
+// The drawing stays on screen during the intermission.
+func (r *Room) roundEnded(res *game.RoundResult) {
+	for _, p := range r.game.Players() {
+		r.endStrokes(p.ID)
+	}
+	msg := RoundOver{
+		Type:    OutRoundOver,
+		Round:   res.Round,
+		Outcome: string(res.Outcome),
+		Word:    res.Word,
+		Winner:  res.WinnerID,
+		Points:  res.Points,
+	}
+	if p, ok := r.game.Player(res.WinnerID); ok {
+		msg.WinnerName = p.Name
+	}
+	r.broadcast(msg, "")
+	r.lastPhase = r.game.Phase()
+}
+
+// broadcastState sends every client its own view of the room.
+func (r *Room) broadcastState() {
+	for id, c := range r.clients {
+		r.sendTo(c, r.stateFor(id))
+	}
+}
+
+// stateFor builds the room state as player id may see it.
+func (r *Room) stateFor(id string) State {
+	g := r.game
+	now := r.cfg.Now()
+	players := g.Players()
+	views := make([]PlayerView, len(players))
+	for i, p := range players {
+		views[i] = PlayerView{ID: p.ID, Name: p.Name, Role: string(p.Role), Score: p.Score, Connected: p.Connected}
+	}
+	st := State{
+		Type:       OutState,
+		Phase:      string(g.Phase()),
+		Round:      g.Round(),
+		TimeLeftMs: g.TimeLeft(now).Milliseconds(),
+		Players:    views,
+		MinPlayers: g.Config().MinPlayers(),
+		CanStart:   g.Phase() == game.PhaseLobby && g.CanStart(),
+	}
+	switch g.Phase() {
+	case game.PhasePlaying:
+		if g.RoleOf(id) == game.RoleArtist {
+			st.Word = g.Word()
+		} else {
+			st.Hint = Hint(g.Word())
+		}
+	case game.PhaseRoundOver:
+		st.Word = g.Word() // revealed to everyone
+	}
+	return st
+}
+
+// Hint masks a word for guessers: one underscore per letter, with the
+// gaps between words kept, e.g. "ice cream" -> "_ _ _   _ _ _ _ _".
+func Hint(word string) string {
+	var parts []string
+	for _, w := range strings.Fields(word) {
+		parts = append(parts, strings.TrimSpace(strings.Repeat("_ ", len([]rune(w)))))
+	}
+	return strings.Join(parts, "   ")
+}

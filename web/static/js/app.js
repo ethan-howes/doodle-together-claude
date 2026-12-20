@@ -33,6 +33,44 @@ function buildToolbar() {
   $("clear-mine").onclick = () => pen.clearMine();
 }
 
+// Countdown: the server sends the remaining time; we interpolate locally.
+let deadline = 0;
+function setTimeLeft(ms) {
+  deadline = performance.now() + ms;
+}
+setInterval(() => {
+  const el = $("timer");
+  if (!deadline) return (el.textContent = "");
+  const s = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+  el.textContent = `${s}s`;
+  el.classList.toggle("low", s <= 10);
+}, 200);
+
+function renderState(st) {
+  renderPlayers(st.players);
+  const word = $("word");
+  word.replaceChildren();
+  const label = document.createElement("span");
+  label.className = "label";
+  if (st.phase === "playing" && st.word) {
+    label.textContent = "Draw:";
+    word.append(label, st.word);
+  } else if (st.phase === "playing") {
+    label.textContent = "Guess:";
+    word.append(label, st.hint || "");
+  } else if (st.phase === "round_over") {
+    label.textContent = "The word was";
+    word.append(label, st.word || "");
+  } else {
+    word.textContent = st.canStart ? "Ready to start!" : `Waiting for players (${st.players.length}/${st.minPlayers})…`;
+  }
+  setTimeLeft(st.phase === "lobby" ? 0 : st.timeLeftMs);
+  if (st.phase === "lobby") deadline = 0;
+  const start = $("start-btn");
+  start.classList.toggle("hidden", st.phase !== "lobby");
+  start.disabled = !st.canStart;
+}
+
 function renderPlayers(players) {
   const ul = $("player-list");
   ul.replaceChildren();
@@ -43,8 +81,12 @@ function renderPlayers(players) {
     name.textContent = p.name + (p.id === me ? " (you)" : "");
     const role = document.createElement("span");
     role.className = "role " + p.role;
-    role.textContent = p.role;
-    li.append(name, role);
+    role.textContent = p.role || "waiting";
+    const score = document.createElement("span");
+    score.className = "score";
+    score.textContent = p.score;
+    li.classList.toggle("offline", !p.connected);
+    li.append(name, role, score);
     ul.appendChild(li);
   }
   const self = players.find((p) => p.id === me);
@@ -69,7 +111,10 @@ function handle(m) {
       pen.setIdentity(me);
       break;
     case "state":
-      renderPlayers(m.players);
+      renderState(m);
+      break;
+    case "tick":
+      setTimeLeft(m.timeLeftMs);
       break;
     case "stroke_start":
       board.start(m);
@@ -122,6 +167,8 @@ function connect(roomCode, name) {
     pen.setEnabled(false);
   };
 }
+
+$("start-btn").onclick = () => ws && ws.send(JSON.stringify({ type: "start" }));
 
 $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();

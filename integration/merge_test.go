@@ -49,9 +49,9 @@ func replay(t *testing.T, frames []msg) replayed {
 // between strokes. All clients must also agree on the stacking order.
 func TestConcurrentArtistsMerge(t *testing.T) {
 	ts, _ := newTestServer(t, room.Config{})
-	a := dial(t, ts, "merge", "ArtistA")
-	b := dial(t, ts, "merge", "ArtistB")
-	viewers := []*tclient{dial(t, ts, "merge", "V1"), dial(t, ts, "merge", "V2")}
+	tb := startRound(t, ts, "merge", 4)
+	a, b := tb.artists[0], tb.artists[1]
+	viewers := tb.guessers
 
 	const strokesEach, batches, perBatch = 6, 15, 10
 	want := map[string][]room.Point{}
@@ -218,9 +218,8 @@ func assertConcurrent(t *testing.T, frames []msg, a, b string) {
 // the other's seq numbers never affect the other artist's strokes.
 func TestArtistCannotTouchOthersStrokes(t *testing.T) {
 	ts, _ := newTestServer(t, room.Config{})
-	a := dial(t, ts, "own", "A")
-	b := dial(t, ts, "own", "B")
-	v := dial(t, ts, "own", "V")
+	tb := startRound(t, ts, "own", 3)
+	a, b, v := tb.artists[0], tb.artists[1], tb.guessers[0]
 
 	a.send(strokeStart(1))
 	a.send(strokePoints(1, room.Point{0.1, 0.1}))

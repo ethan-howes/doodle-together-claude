@@ -29,12 +29,12 @@ func flatten(batches [][]room.Point) []room.Point {
 	return out
 }
 
-// TestSingleArtistStrokeFanOut: strokes from the artist reach every other
-// client, complete and in order, and a late joiner's snapshot matches.
-func TestSingleArtistStrokeFanOut(t *testing.T) {
+// TestStrokeFanOut: strokes from an artist reach every other client,
+// complete and in order, and a late joiner's snapshot matches.
+func TestStrokeFanOut(t *testing.T) {
 	ts, _ := newTestServer(t, room.Config{})
-	artist := dial(t, ts, "fanout", "Artist")
-	viewers := []*tclient{dial(t, ts, "fanout", "V1"), dial(t, ts, "fanout", "V2"), dial(t, ts, "fanout", "V3")}
+	tb := startRound(t, ts, "fanout", 5)
+	artist := tb.artists[0]
 
 	batches := makeBatches(1, 20, 7)
 	artist.send(strokeStart(1))
@@ -44,23 +44,23 @@ func TestSingleArtistStrokeFanOut(t *testing.T) {
 	artist.send(strokeEnd(1))
 	wantID := room.StrokeID(artist.id, 1)
 
-	for i, v := range viewers {
+	for i, v := range tb.others(artist) {
 		frames := v.collect(
 			[]string{room.OutStrokeStart, room.OutStrokePoints, room.OutStrokeEnd},
 			func(m msg) bool { return m.typ() == room.OutStrokeEnd },
 		)
 		if frames[0].typ() != room.OutStrokeStart || frames[0].str("id") != wantID || frames[0].str("player") != artist.id {
-			t.Fatalf("viewer %d: first frame %v, want stroke_start %s", i, frames[0], wantID)
+			t.Fatalf("client %d: first frame %v, want stroke_start %s", i, frames[0], wantID)
 		}
 		var got []room.Point
 		for _, f := range frames[1 : len(frames)-1] {
 			if f.str("id") != wantID {
-				t.Fatalf("viewer %d: points for unexpected stroke %s", i, f.str("id"))
+				t.Fatalf("client %d: points for unexpected stroke %s", i, f.str("id"))
 			}
 			got = append(got, points(f)...)
 		}
 		if want := flatten(batches); !reflect.DeepEqual(got, want) {
-			t.Fatalf("viewer %d: got %d points, want %d (or order differs)", i, len(got), len(want))
+			t.Fatalf("client %d: got %d points, want %d (or order differs)", i, len(got), len(want))
 		}
 	}
 
@@ -77,20 +77,18 @@ func TestSingleArtistStrokeFanOut(t *testing.T) {
 	}
 }
 
-// TestNonArtistCannotDraw: a viewer's stroke is rejected and never relayed.
-func TestNonArtistCannotDraw(t *testing.T) {
+// TestGuesserCannotDraw: a guesser's stroke is rejected and never relayed.
+func TestGuesserCannotDraw(t *testing.T) {
 	ts, _ := newTestServer(t, room.Config{})
-	artist := dial(t, ts, "noart", "Artist")
-	dial(t, ts, "noart", "Artist2")
-	viewer := dial(t, ts, "noart", "Viewer")
+	tb := startRound(t, ts, "noart", 3)
+	artist, guesser := tb.artists[0], tb.guessers[0]
 
-	viewer.send(strokeStart(1))
-	if e := viewer.waitFor(room.OutError); e.str("stroke") != room.StrokeID(viewer.id, 1) {
+	guesser.send(strokeStart(1))
+	if e := guesser.waitFor(room.OutError); e.str("stroke") != room.StrokeID(guesser.id, 1) {
 		t.Fatalf("rejection should name the stroke so the client can roll it back: %v", e)
 	}
-
 	// The room handles events in order, so once the artist sees its own
-	// clear echoed back, any relay of the viewer's stroke would already
+	// clear echoed back, any relay of the guesser's stroke would already
 	// have arrived. There must be none.
 	artist.send(map[string]any{"type": "clear"})
 	frames := artist.collect([]string{room.OutStrokeStart, room.OutStrokeClear},
@@ -98,6 +96,13 @@ func TestNonArtistCannotDraw(t *testing.T) {
 	if len(frames) != 1 {
 		t.Fatalf("artist saw unexpected stroke frames: %v", frames)
 	}
+}
+
+func TestNobodyDrawsInLobby(t *testing.T) {
+	ts, _ := newTestServer(t, room.Config{})
+	a := dial(t, ts, "lobby", "A")
+	a.send(strokeStart(1))
+	a.waitFor(room.OutError)
 }
 
 func TestJoinValidation(t *testing.T) {

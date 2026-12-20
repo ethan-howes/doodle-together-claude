@@ -25,9 +25,15 @@ Judgment calls I made while building autonomously, with the reasoning, so they c
 - **Mid-round joiners** become guessers immediately and can score.
 - **Typo tolerance:** after normalizing (lower-case, punctuation stripped, whitespace/hyphen/underscore collapsed), use Levenshtein distance: 0 edits for words ≤3 letters, 1 for 4–7, 2 for 8+. One edit beyond that gets a private "close!" hint, for words of 4+ letters only.
 - **Close guesses aren't shown to other players** (only to the guesser, with the hint), because a near-miss would leak most of the word. Ordinary wrong guesses are shown as chat. A correct guess is never shown; everyone sees "X guessed it!" instead.
-- **Artists can chat**, but a message that contains the word (or a typo-tolerant match for it) is blocked with a private notice.
+- **Artists can chat**, but a message that would give the word away is blocked with a private notice. That means any run of words that would count as a correct guess, or, for words of 4+ letters, the word hidden inside a longer string ("pineapples", "i c e cream"). Short words (≤3) only match as whole words, so "cat" doesn't block "concatenate".
+- **Round deadlines use a precise timer** that fires at the deadline. The 1s ticker only resyncs countdowns, so rounds end on time rather than up to a tick late.
+- **When a round ends mid-stroke**, the server finishes that stroke for everyone and keeps it. Late points or ends for it from the artist are ignored silently, not rejected, so the artist's own screen keeps it too.
 - **Scoring:** +100 for the guesser who's right, +50 for each artist on a win, nothing on a timeout. Artists who are briefly disconnected still get their points.
 - **A guess arriving after the deadline** can't win. The round expires as a loss first.
 - **Stroke and point budgets are per player** (2,500 strokes and 100k points each per round). A shared room budget would let one artist exhaust it and get the partner's strokes rejected.
 - **`stroke_start` is echoed to its author** (points and ends aren't). That's what lets an artist's client learn the server's stacking order for its own strokes. Clients repaint from the log whenever live painting may have layered strokes differently, so everyone converges on an identical picture.
 - **Rejected stroke messages name the stroke** (`error.stroke`), and the client drops its locally drawn copy so it never diverges silently.
+- **A player leaving mid-round** (after the reconnect grace period, from M6 on): if fewer than 2 artists or 0 guessers remain, the round is **aborted**. Nobody scores, the word is revealed, and the usual intermission follows. We abort rather than pause, because a paused round with a missing artist could stall indefinitely, and replacing the artist mid-drawing would hand the word to a former guesser. If enough players remain, the round keeps going.
+- **Nobody draws in the lobby**, so the canvas is only touched during rounds. It's cleared at each round start and stays visible during the results screen.
+- **Guessers see a hint of the word's shape**: one underscore per letter, with word gaps kept (`_ _ _   _ _ _ _ _`). That's standard for the genre and reveals only the length.
+- **Timer sync:** state carries `timeLeftMs`, plus a `tick` resync every tick interval (1s). Clients interpolate locally, so clock skew between server and browser doesn't matter.

@@ -9,12 +9,12 @@ import (
 	"doodle-together/internal/room"
 )
 
-// TestClearOnlyRemovesOwnStrokes also checks that an empty clear sends a
+// TestClearEmptyAndMidStroke also checks that an empty clear sends a
 // (non-null) empty list, which the browser client iterates.
 func TestClearEmptyAndMidStroke(t *testing.T) {
 	ts, _ := newTestServer(t, room.Config{})
-	artist := dial(t, ts, "clr", "A")
-	viewer := dial(t, ts, "clr", "V")
+	tb := startRound(t, ts, "clr", 3)
+	artist, viewer := tb.artists[0], tb.guessers[0]
 
 	artist.send(map[string]any{"type": "clear"})
 	m := artist.waitFor(room.OutStrokeClear)
@@ -36,12 +36,13 @@ func TestClearEmptyAndMidStroke(t *testing.T) {
 	}
 }
 
-// TestArtistDisconnectMidStroke: the server finishes the orphaned stroke for
-// everyone and promotes the next player to artist.
-func TestArtistDisconnectMidStroke(t *testing.T) {
+// TestArtistLeavesMidStroke: the server finishes the orphaned stroke for
+// everyone, and since a round needs two artists, it is aborted with the
+// word revealed.
+func TestArtistLeavesMidStroke(t *testing.T) {
 	ts, _ := newTestServer(t, room.Config{})
-	artist := dial(t, ts, "dc", "A")
-	viewer := dial(t, ts, "dc", "V")
+	tb := startRound(t, ts, "dc", 4)
+	artist, viewer := tb.artists[0], tb.guessers[0]
 	artist.send(strokeStart(7))
 	artist.send(strokePoints(7, room.Point{0.3, 0.3}))
 	viewer.waitFor(room.OutStrokePoints)
@@ -51,10 +52,10 @@ func TestArtistDisconnectMidStroke(t *testing.T) {
 	if end.str("id") != room.StrokeID(artist.id, 7) {
 		t.Fatalf("stroke_end for %s", end.str("id"))
 	}
-	viewer.waitFor(room.OutState, func(m msg) bool {
-		ps := m["players"].([]any)
-		return len(ps) == 1 && ps[0].(map[string]any)["role"] == "artist"
-	})
+	ro := viewer.waitFor(room.OutRoundOver)
+	if ro.str("outcome") != "aborted" || ro.str("word") != tb.word {
+		t.Fatalf("round_over = %v", ro)
+	}
 }
 
 func TestMalformedMessages(t *testing.T) {
@@ -73,8 +74,8 @@ func TestMalformedMessages(t *testing.T) {
 		a.waitFor(room.OutError)
 	}
 	// Still connected and functional afterwards.
-	a.send(map[string]any{"type": "clear"})
-	a.waitFor(room.OutStrokeClear)
+	dial(t, ts, "bad", "B")
+	a.waitFor(room.OutState, func(m msg) bool { return len(m["players"].([]any)) == 2 })
 }
 
 // TestRoomShutdownAndRecreate exercises the hub's retry path: an empty room
