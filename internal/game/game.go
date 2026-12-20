@@ -198,10 +198,15 @@ func (g *Game) AddPlayer(id, name string) error {
 
 // SetConnected marks a player connected or disconnected. Disconnected
 // players keep their slot, role and score (see the reconnect grace period
-// in the room package) but are skipped when assigning new roles.
+// in the room package) but are skipped when assigning new roles. A player
+// who was offline when the current round started comes back as a guesser,
+// just like someone joining mid-round.
 func (g *Game) SetConnected(id string, connected bool) {
 	if p := g.find(id); p != nil {
 		p.Connected = connected
+		if connected && g.phase == PhasePlaying && p.Role == RoleNone {
+			p.Role = RoleGuesser
+		}
 	}
 }
 

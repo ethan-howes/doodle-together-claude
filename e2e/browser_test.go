@@ -237,6 +237,28 @@ func TestPlayGameInBrowser(t *testing.T) {
 			}
 		}
 	}
+	// An artist refreshes the page mid-round: it rejoins automatically as
+	// the same player, still an artist with the word, with the whole canvas
+	// restored, and nobody sees it as gone afterwards.
+	refresher := artists[0]
+	run(t, refresher, chromedp.Reload())
+	poll(t, refresher, `document.querySelector("#word .secret")?.textContent === "rocket"`)
+	for _, b := range bands {
+		deadline := time.Now().Add(5 * time.Second)
+		for inkIn(t, refresher, b[0], b[1]) < 200 {
+			if time.Now().After(deadline) {
+				t.Fatalf("after refresh: no ink in band %v", b)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	for _, tb := range tabs {
+		poll(t, tb, `document.querySelectorAll("#player-list li").length === 3 && !document.querySelector("#player-list li.offline")`)
+	}
+	if n := eval[int](t, refresher, `document.querySelectorAll("#player-list li.me").length`); n != 1 {
+		t.Fatalf("refreshed player not recognised as itself (%d)", n)
+	}
+
 	screenshots(t, tabs, "-1-playing")
 
 	// A wrong guess shows up in everyone's chat; then the right one wins.

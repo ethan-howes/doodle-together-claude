@@ -167,7 +167,8 @@ func TestStrokeStraddlingRoundEnd(t *testing.T) {
 // TestBackToLobbyWhenTooFewRemain: after a round, if players left and fewer
 // than three remain, the room returns to the lobby instead of starting.
 func TestBackToLobbyWhenTooFewRemain(t *testing.T) {
-	cfg := room.Config{TickInterval: 10 * time.Millisecond, RoundDuration: 200 * time.Millisecond, Intermission: 200 * time.Millisecond}
+	cfg := room.Config{TickInterval: 10 * time.Millisecond, RoundDuration: 200 * time.Millisecond,
+		Intermission: 200 * time.Millisecond, ReconnectGrace: 50 * time.Millisecond}
 	ts, _ := newTestServer(t, cfg)
 	tb := startRound(t, ts, "shrink", 4)
 	stayer := tb.guessers[0]
@@ -176,7 +177,9 @@ func TestBackToLobbyWhenTooFewRemain(t *testing.T) {
 	for _, c := range tb.others(stayer)[:2] {
 		c.conn.CloseNow()
 	}
-	st := stayer.waitFor(room.OutState, func(m msg) bool { return m.str("phase") == "lobby" })
+	st := stayer.waitFor(room.OutState, func(m msg) bool {
+		return m.str("phase") == "lobby" && len(m["players"].([]any)) == 2
+	})
 	if len(st["players"].([]any)) != 2 || st["canStart"] != false {
 		t.Fatalf("lobby state: %v", st)
 	}

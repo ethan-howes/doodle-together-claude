@@ -46,3 +46,13 @@ Judgment calls I made while building autonomously, with the reasoning, so they c
 - **chromedp is pinned to v0.16.0** (test-only dependency). v0.17+ redesigned the API around generic `Action[T]`. The classic API is stable and well documented, and the dependency never ships in the binary.
 - **The display name is remembered** in `localStorage` for convenience. The room comes from the `?room=` invite link.
 - **White is the eraser.** Instead of a separate eraser tool, artists paint white (labelled "white (eraser)"). That keeps the stroke model add-only.
+
+## Reconnect (M6)
+- **The session token is kept in `sessionStorage`, not `localStorage`** (the plan said localStorage). sessionStorage survives a refresh but is separate per tab, so two tabs in one browser can be two players, which you need for testing and for sharing a laptop. With localStorage, every tab would resume the same player and they'd keep replacing each other.
+- **The grace period is 30s.** During it, the player stays in the list marked offline ("reconnecting…") and keeps their role, score and name (nobody else can take the name). An offline artist's round continues, and their partner can keep drawing. An offline guesser doesn't count toward starting the *next* round.
+- **A resume reuses the player ID**, so stroke ownership and IDs carry over. The client continues its stroke numbering from the highest seq of its own strokes in the snapshot.
+- **The same session opened twice** (e.g. a duplicated tab): the newer connection wins. The older one is closed with code 4001, and its client shows "opened in another tab" and doesn't auto-reconnect, so tabs don't ping-pong.
+- **Auto-reconnect after a network drop:** exponential backoff from 0.5s up to 5s, for about 45s, which covers the grace period. If the server refuses the resume (session expired and the name taken), the client goes back to the join screen with the reason.
+- **Tokens are 128-bit random hex**, sent as a query parameter on the WebSocket URL. That's fine for a game (encrypted under HTTPS). They're bearer secrets for a game seat, not authentication.
+- **Resuming an expired session** (grace period over) joins as a *new* player if the name is free. The welcome is flagged `sessionExpired` and the client tells the user they're a new player (score reset). That beats refusing outright, which would just send the user to the join screen to type the same thing again.
+- **A player offline when a round started** has no role in it. If they come back mid-round they become a guesser, the same as a brand-new mid-round joiner, so they can play and win instead of watching.

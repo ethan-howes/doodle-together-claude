@@ -37,10 +37,10 @@ func TestClearEmptyAndMidStroke(t *testing.T) {
 }
 
 // TestArtistLeavesMidStroke: the server finishes the orphaned stroke for
-// everyone, and since a round needs two artists, it is aborted with the
-// word revealed.
+// everyone at once; when the reconnect grace period runs out, the round
+// (which needs two artists) is aborted with the word revealed.
 func TestArtistLeavesMidStroke(t *testing.T) {
-	ts, _ := newTestServer(t, room.Config{})
+	ts, _ := newTestServer(t, room.Config{TickInterval: 10 * time.Millisecond, ReconnectGrace: 100 * time.Millisecond})
 	tb := startRound(t, ts, "dc", 4)
 	artist, viewer := tb.artists[0], tb.guessers[0]
 	artist.send(strokeStart(7))
@@ -81,7 +81,7 @@ func TestMalformedMessages(t *testing.T) {
 // TestRoomShutdownAndRecreate exercises the hub's retry path: an empty room
 // expires and a later join transparently gets a fresh room.
 func TestRoomShutdownAndRecreate(t *testing.T) {
-	ts, hub := newTestServer(t, room.Config{TickInterval: 5 * time.Millisecond, EmptyRoomTTL: 10 * time.Millisecond})
+	ts, hub := newTestServer(t, room.Config{TickInterval: 5 * time.Millisecond, EmptyRoomTTL: 10 * time.Millisecond, ReconnectGrace: 5 * time.Millisecond})
 	for i := range 20 {
 		c := dial(t, ts, "churn", fmt.Sprintf("P%d", i))
 		c.conn.CloseNow()

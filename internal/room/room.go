@@ -27,6 +27,9 @@ type Config struct {
 	// rounds, 6s results screen) when non-zero.
 	RoundDuration time.Duration
 	Intermission  time.Duration
+	// ReconnectGrace is how long a disconnected player keeps their slot,
+	// role and score before being removed (default 30s).
+	ReconnectGrace time.Duration
 	// NewWords creates each room's word source (default: a shuffled deck
 	// of the embedded list).
 	NewWords func() game.WordSource
@@ -52,6 +55,9 @@ func (c Config) withDefaults() Config {
 	if c.Now == nil {
 		c.Now = d.Now
 	}
+	if c.ReconnectGrace <= 0 {
+		c.ReconnectGrace = 30 * time.Second
+	}
 	if c.NewWords == nil {
 		c.NewWords = func() game.WordSource { return words.NewDeck(words.List(), nil) }
 	}
@@ -73,9 +79,11 @@ func (c Config) gameConfig() game.Config {
 // Events delivered to the room goroutine.
 type (
 	joinEvent struct {
-		name  string
-		c     *client
-		reply chan error
+		name    string
+		nameErr error  // why name is invalid (only matters for a new player)
+		token   string // session token to resume, or ""
+		c       *client
+		reply   chan error
 	}
 	leaveEvent struct{ c *client }
 	msgEvent   struct {
@@ -102,7 +110,14 @@ type Room struct {
 	canvas     *Canvas
 	emptySince time.Time
 	lastPhase  game.Phase // to notice the intermission → lobby transition
-	slow       []*client  // clients kicked for a full queue, removed after the current event
+
+	// Reconnect support: each player gets a secret session token on
+	// join. A disconnected player keeps their place until the grace period
+	// runs out; reconnecting with the token resumes it.
+	sessions map[string]string    // token -> player ID
+	tokens   map[string]string    // player ID -> token
+	offline  map[string]time.Time // player ID -> when they disconnected
+	slow     []*client            // clients kicked for a full queue, removed after the current event
 }
 
 func newRoom(code string, cfg Config, hub *Hub) *Room {
@@ -115,6 +130,9 @@ func newRoom(code string, cfg Config, hub *Hub) *Room {
 		clients:    make(map[string]*client),
 		game:       game.New(cfg.gameConfig()),
 		lastPhase:  game.PhaseLobby,
+		sessions:   make(map[string]string),
+		tokens:     make(map[string]string),
+		offline:    make(map[string]time.Time),
 		canvas:     NewCanvas(),
 		emptySince: cfg.Now(),
 	}
@@ -184,7 +202,7 @@ func (r *Room) dropSlow() {
 func (r *Room) handle(ev any) {
 	switch ev := ev.(type) {
 	case joinEvent:
-		ev.reply <- r.join(ev.name, ev.c)
+		ev.reply <- r.join(ev.name, ev.nameErr, ev.token, ev.c)
 	case leaveEvent:
 		r.leave(ev.c)
 	case msgEvent:

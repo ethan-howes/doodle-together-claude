@@ -1,6 +1,8 @@
 package room
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -14,7 +16,17 @@ import (
 // joining and leaving, starting rounds, the timer, and the per-recipient
 // state that keeps the secret word away from guessers.
 
-func (r *Room) join(name string, c *client) error {
+// join adds a client to the room. With a known session token it resumes
+// that player (same ID, role and score); otherwise it adds a new player.
+func (r *Room) join(name string, nameErr error, token string, c *client) error {
+	if id, ok := r.sessions[token]; ok && token != "" {
+		r.resume(id, c)
+		return nil
+	}
+	if nameErr != nil {
+		return nameErr
+	}
+	expired := token != "" // asked to resume, but that session is gone
 	for _, p := range r.game.Players() {
 		if strings.EqualFold(p.Name, name) {
 			return fmt.Errorf("the name %q is already taken in this room", name)
@@ -25,24 +37,80 @@ func (r *Room) join(name string, c *client) error {
 	if err := r.game.AddPlayer(id, name); err != nil {
 		return err
 	}
+	token = newToken()
+	r.sessions[token] = id
+	r.tokens[id] = token
 	c.playerID = id
 	r.clients[id] = c
 
-	r.sendTo(c, Welcome{Type: OutWelcome, You: id, Room: r.Code})
+	r.sendTo(c, Welcome{Type: OutWelcome, You: id, Room: r.Code, Token: token, SessionExpired: expired})
 	r.sendTo(c, Snapshot{Type: OutSnapshot, Strokes: r.canvas.Snapshot()})
 	r.broadcastState()
 	r.broadcast(System{Type: OutSystem, Kind: "join", Text: name + " joined"}, "")
 	return nil
 }
 
-// leave handles a closed connection: the player is removed from the game.
-func (r *Room) leave(c *client) {
-	if r.clients[c.playerID] != c {
-		return // stale connection
+// resume reattaches player id to a new connection, replacing any older one,
+// and brings the client fully up to date: the canvas, and the state as this
+// player sees it (role, word if an artist, time left, scores).
+func (r *Room) resume(id string, c *client) {
+	if old := r.clients[id]; old != nil {
+		old.kick(CloseReplaced, "session opened elsewhere")
+		r.endStrokes(id) // the old connection's strokes can't be finished now
 	}
-	r.removePlayer(c.playerID)
+	_, wasOffline := r.offline[id]
+	delete(r.offline, id)
+	r.game.SetConnected(id, true)
+	c.playerID = id
+	r.clients[id] = c
+
+	r.sendTo(c, Welcome{Type: OutWelcome, You: id, Room: r.Code, Token: r.tokens[id], Resumed: true})
+	r.sendTo(c, Snapshot{Type: OutSnapshot, Strokes: r.canvas.Snapshot()})
+	if lr := r.game.LastResult(); lr != nil && r.game.Phase() == game.PhaseRoundOver {
+		r.sendTo(c, r.roundOverMsg(lr)) // so the results screen can be shown
+	}
+	r.broadcastState()
+	if wasOffline {
+		p, _ := r.game.Player(id)
+		r.broadcast(System{Type: OutSystem, Kind: "join", Text: p.Name + " is back"}, "")
+	}
 }
 
+// newToken returns a random 128-bit session token.
+func newToken() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand never fails on supported platforms
+	}
+	return hex.EncodeToString(b)
+}
+
+// leave handles a closed connection. The player is not removed yet: they
+// keep their slot, role and score for the reconnect grace period, shown as
+// offline. A round keeps going meanwhile.
+func (r *Room) leave(c *client) {
+	id := c.playerID
+	if r.clients[id] != c {
+		return // stale connection (e.g. already replaced by a reconnect)
+	}
+	delete(r.clients, id)
+	r.endStrokes(id)
+	r.game.SetConnected(id, false)
+	r.offline[id] = r.cfg.Now()
+	r.broadcastState()
+}
+
+// expireOffline removes players whose reconnect grace period has run out.
+func (r *Room) expireOffline() {
+	now := r.cfg.Now()
+	for id, since := range r.offline {
+		if now.Sub(since) >= r.cfg.ReconnectGrace {
+			r.removePlayer(id)
+		}
+	}
+}
+
+// removePlayer drops a player for good (grace period over).
 func (r *Room) removePlayer(id string) {
 	if p, ok := r.game.Player(id); ok {
 		r.broadcast(System{Type: OutSystem, Kind: "leave", Text: p.Name + " left"}, id)
@@ -51,6 +119,9 @@ func (r *Room) removePlayer(id string) {
 		c.kick(websocket.StatusNormalClosure, "left")
 		delete(r.clients, id)
 	}
+	delete(r.offline, id)
+	delete(r.sessions, r.tokens[id])
+	delete(r.tokens, id)
 	r.endStrokes(id)
 	if res := r.game.RemovePlayer(id, r.cfg.Now()); res != nil {
 		r.roundEnded(res)
@@ -90,6 +161,7 @@ func (r *Room) requestStart(c *client) {
 
 // tick advances the game clock and keeps clients' countdowns in sync.
 func (r *Room) tick() {
+	r.expireOffline()
 	if !r.advance() && r.game.Phase() != game.PhaseLobby {
 		r.broadcast(Tick{Type: OutTick, Phase: string(r.game.Phase()), TimeLeftMs: r.game.TimeLeft(r.cfg.Now()).Milliseconds()}, "")
 	}
@@ -139,6 +211,12 @@ func (r *Room) roundEnded(res *game.RoundResult) {
 	for _, p := range r.game.Players() {
 		r.endStrokes(p.ID)
 	}
+	r.broadcast(r.roundOverMsg(res), "")
+	r.lastPhase = r.game.Phase()
+}
+
+// roundOverMsg describes a finished round.
+func (r *Room) roundOverMsg(res *game.RoundResult) RoundOver {
 	msg := RoundOver{
 		Type:    OutRoundOver,
 		Round:   res.Round,
@@ -150,8 +228,7 @@ func (r *Room) roundEnded(res *game.RoundResult) {
 	if p, ok := r.game.Player(res.WinnerID); ok {
 		msg.WinnerName = p.Name
 	}
-	r.broadcast(msg, "")
-	r.lastPhase = r.game.Phase()
+	return msg
 }
 
 // broadcastState sends every client its own view of the room.

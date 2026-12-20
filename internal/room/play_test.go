@@ -93,7 +93,7 @@ func TestGuessAfterUnannouncedTimeout(t *testing.T) {
 	clients := map[string]*client{}
 	for _, name := range []string{"A", "B", "C"} {
 		c := newClient(nil)
-		if err := r.join(name, c); err != nil {
+		if err := r.join(name, nil, "", c); err != nil {
 			t.Fatal(err)
 		}
 		clients[c.playerID] = c

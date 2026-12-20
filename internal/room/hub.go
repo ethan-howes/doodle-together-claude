@@ -117,7 +117,8 @@ func (h *Hub) join(ctx context.Context, code string, ev joinEvent) (*Room, error
 }
 
 // ServeWS upgrades the request to a WebSocket and attaches it to a room.
-// Query parameters: room (code), name (display name).
+// Query parameters: room (code), name (display name), and optionally token
+// (the session token from an earlier welcome, to rejoin as the same player).
 func (h *Hub) ServeWS(w http.ResponseWriter, req *http.Request) {
 	conn, err := websocket.Accept(w, req, nil)
 	if err != nil {
@@ -129,14 +130,16 @@ func (h *Hub) ServeWS(w http.ResponseWriter, req *http.Request) {
 
 	q := req.URL.Query()
 	code, err := NormalizeCode(q.Get("room"))
-	var name string
-	if err == nil {
-		name, err = NormalizeName(q.Get("name"))
+	// An invalid name only matters for a new player: a resume ignores it.
+	name, nameErr := NormalizeName(q.Get("name"))
+	token := q.Get("token")
+	if len(token) > 64 {
+		token = ""
 	}
 	c := newClient(conn)
 	var r *Room
 	if err == nil {
-		r, err = h.join(ctx, code, joinEvent{name: name, c: c})
+		r, err = h.join(ctx, code, joinEvent{name: name, nameErr: nameErr, token: token, c: c})
 	}
 	if err != nil {
 		c.enqueue(mustMarshal(ErrorMsg{Type: OutError, Message: err.Error()}))

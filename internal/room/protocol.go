@@ -68,10 +68,22 @@ type System struct {
 
 // Welcome is sent once to a client right after it joins.
 type Welcome struct {
-	Type string `json:"type"`
-	You  string `json:"you"`  // the client's player ID
-	Room string `json:"room"` // normalized room code
+	Type    string `json:"type"`
+	You     string `json:"you"`   // the client's player ID
+	Room    string `json:"room"`  // normalized room code
+	Token   string `json:"token"` // secret; pass back as ?token= to rejoin
+	Resumed bool   `json:"resumed,omitempty"`
+	// SessionExpired is set when the client asked to resume a session that
+	// no longer exists (the grace period ran out): it has joined as a new
+	// player instead.
+	SessionExpired bool `json:"sessionExpired,omitempty"`
 }
+
+// CloseReplaced is the WebSocket close code sent to a connection whose
+// session was taken over by a newer connection with the same token (e.g.
+// the same player in another tab). Clients must not auto-reconnect on it,
+// or two tabs would keep stealing the session from each other.
+const CloseReplaced = 4001
 
 // PlayerView is the public view of one player.
 type PlayerView struct {

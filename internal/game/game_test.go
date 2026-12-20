@@ -298,6 +298,22 @@ func TestDisconnectedArtistStillScores(t *testing.T) {
 	}
 }
 
+func TestOfflineAtStartRejoinsAsGuesser(t *testing.T) {
+	g := newGame(t, 4, "sun")
+	g.SetConnected("p4", false)
+	g.StartRound(t0)
+	if g.RoleOf("p4") != RoleNone {
+		t.Fatalf("offline player got role %q", g.RoleOf("p4"))
+	}
+	g.SetConnected("p4", true)
+	if g.RoleOf("p4") != RoleGuesser {
+		t.Fatalf("returning player role %q, want guesser", g.RoleOf("p4"))
+	}
+	if out := g.Guess("p4", "sun", t0); out.Ended == nil {
+		t.Fatal("returning player could not win")
+	}
+}
+
 func TestEveryoneLeavingReturnsToLobby(t *testing.T) {
 	g := newGame(t, 3)
 	g.StartRound(t0)

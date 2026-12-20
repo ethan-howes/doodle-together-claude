@@ -211,6 +211,14 @@ function handle(m) {
     case "welcome":
       me = m.you;
       roomCode = m.room;
+      awaitingWelcome = false;
+      saveSession(m.room, { token: m.token, name: myName });
+      welcomedAt = performance.now();
+      if (m.resumed) systemLine("join", "Reconnected.");
+      if (m.sessionExpired) {
+        lastResult = null;
+        systemLine("blocked", "You were away too long, so you've rejoined as a new player.");
+      }
       $("room-code").textContent = m.room;
       $("join").classList.add("hidden");
       $("game").classList.remove("hidden");
@@ -223,6 +231,7 @@ function handle(m) {
       pen.setIdentity(me);
       break;
     case "state":
+      setConnected(true);
       renderState(m);
       break;
     case "tick":
@@ -257,9 +266,12 @@ function handle(m) {
         pen.forget([m.stroke]);
         board.remove([m.stroke]);
       }
-      if (!me) {
-        $("join-error").textContent = m.message;
-        $("join-btn").disabled = false;
+      if (awaitingWelcome) {
+        // Refused join. If we were trying to resume, the session is gone
+        // (e.g. the grace period ran out and the name was taken): start over.
+        clearSession(pendingRoom);
+        joinRefused = true;
+        showJoin(m.message);
       } else if (!m.stroke) {
         systemLine("blocked", m.message);
       }
@@ -267,14 +279,59 @@ function handle(m) {
   }
 }
 
-function connect(code, name) {
-  if (ws) ws.close();
+// ---------- connection & reconnect ----------
+
+// The session token lets a refresh or a dropped connection rejoin as the
+// same player. It lives in sessionStorage: it survives reloads of this tab,
+// but each tab is its own player.
+const sessionKey = (code) => `doodle.session.${code}`;
+function loadSession(code) {
+  try {
+    return JSON.parse(sessionStorage.getItem(sessionKey(code)) || "null");
+  } catch {
+    return null;
+  }
+}
+function saveSession(code, s) {
+  sessionStorage.setItem(sessionKey(code), JSON.stringify(s));
+}
+function clearSession(code) {
+  if (code) sessionStorage.removeItem(sessionKey(code));
+}
+
+const CLOSE_REPLACED = 4001; // server: this session was opened elsewhere
+let myName = "";
+let pendingRoom = "";
+let reconnectAttempts = 0;
+let reconnectTimer = 0;
+let welcomedAt = 0; // when the current connection was accepted
+let awaitingWelcome = false; // this connection hasn't been accepted yet
+let joinRefused = false;
+
+function connect(code, name, token) {
+  clearTimeout(reconnectTimer);
+  if (ws) {
+    const old = ws;
+    ws = null; // detach first so its close handler is ignored
+    old.close();
+  }
+  myName = name;
+  pendingRoom = code;
+  awaitingWelcome = true;
+  joinRefused = false;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const q = new URLSearchParams({ room: code, name });
-  ws = new WebSocket(`${proto}://${location.host}/ws?${q}`);
-  setStatus("connecting…");
-  ws.onopen = () => setStatus("connected");
-  ws.onmessage = (e) => {
+  if (token) q.set("token", token);
+  const sock = new WebSocket(`${proto}://${location.host}/ws?${q}`);
+  ws = sock;
+  setStatus(me ? "reconnecting…" : "connecting…");
+  // Every handler checks it still belongs to the current socket, so a stale
+  // socket's late events can't disturb a newer connection.
+  sock.onopen = () => {
+    if (sock === ws) setStatus("connected");
+  };
+  sock.onmessage = (e) => {
+    if (sock !== ws) return;
     let m;
     try {
       m = JSON.parse(e.data);
@@ -283,11 +340,54 @@ function connect(code, name) {
     }
     handle(m);
   };
-  ws.onclose = () => {
-    if (!me) $("join-btn").disabled = false;
-    setStatus("disconnected – reload to rejoin", true);
-    pen.setEnabled(false);
+  sock.onclose = (e) => {
+    if (sock !== ws) return;
+    ws = null;
+    setConnected(false);
+    if (joinRefused || !me) {
+      $("join-btn").disabled = false;
+      setStatus("");
+      return;
+    }
+    if (e.code === CLOSE_REPLACED) {
+      setStatus("opened in another tab – reload here to play in this one", true);
+      return;
+    }
+    // Network blip or server restart: retry with backoff. The server keeps
+    // our place for a while (the reconnect grace period). The backoff only
+    // resets once a connection has stayed up, so a server that accepts and
+    // immediately drops us isn't hammered.
+    if (welcomedAt && performance.now() - welcomedAt > 10000) reconnectAttempts = 0;
+    welcomedAt = 0;
+    reconnectAttempts++;
+    if (reconnectAttempts > 12) {
+      setStatus("disconnected – reload to rejoin", true);
+      return;
+    }
+    const delay = Math.min(5000, 500 * 2 ** (reconnectAttempts - 1));
+    setStatus(`connection lost – retrying in ${Math.max(1, Math.round(delay / 1000))}s…`, true);
+    const s = loadSession(roomCode);
+    reconnectTimer = setTimeout(() => connect(roomCode, myName, s && s.token), delay);
   };
+}
+
+// setConnected greys out input that can't work without a connection.
+function setConnected(on) {
+  $("chat-input").disabled = !on;
+  $("chat-form").querySelector("button").disabled = !on;
+  if (!on) {
+    pen.setEnabled(false);
+    $("start-btn").disabled = true;
+  }
+}
+
+function showJoin(error) {
+  clearTimeout(reconnectTimer);
+  me = "";
+  $("game").classList.add("hidden");
+  $("join").classList.remove("hidden");
+  $("join-error").textContent = error || "";
+  $("join-btn").disabled = false;
 }
 
 function setStatus(text, bad = false) {
@@ -305,7 +405,8 @@ $("join-form").addEventListener("submit", (e) => {
   $("join-error").textContent = "";
   const name = $("join-name").value.trim();
   const code = ($("join-room").value.trim() || randomCode()).toUpperCase();
-  connect(code, name);
+  const s = loadSession(code);
+  connect(code, name, s && s.name === name ? s.token : "");
 });
 
 $("chat-form").addEventListener("submit", (e) => {
@@ -331,7 +432,15 @@ $("copy-link").onclick = async () => {
 };
 
 const params = new URLSearchParams(location.search);
-if (params.get("room")) $("join-room").value = params.get("room");
+const urlRoom = (params.get("room") || "").toUpperCase();
+if (urlRoom) $("join-room").value = urlRoom;
+// After a refresh, rejoin the same room as the same player automatically.
+const resumable = urlRoom && loadSession(urlRoom);
+if (resumable && resumable.token) {
+  $("join-name").value = resumable.name;
+  $("join-btn").disabled = true;
+  connect(urlRoom, resumable.name, resumable.token);
+}
 const savedName = localStorage.getItem("doodle.name");
 if (savedName) $("join-name").value = savedName;
 $("join-name").addEventListener("change", (e) => localStorage.setItem("doodle.name", e.target.value.trim()));

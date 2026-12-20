@@ -183,7 +183,7 @@ func TestChatValidation(t *testing.T) {
 }
 
 func TestJoinLeaveNotices(t *testing.T) {
-	ts, _ := newTestServer(t, room.Config{})
+	ts, _ := newTestServer(t, room.Config{TickInterval: 10 * time.Millisecond, ReconnectGrace: 50 * time.Millisecond})
 	a := dial(t, ts, "notice", "A")
 	b := dial(t, ts, "notice", "Bea")
 	a.waitFor(room.OutSystem, func(m msg) bool { return m.str("kind") == "join" && m.str("text") == "Bea joined" })

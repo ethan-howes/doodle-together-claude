@@ -33,13 +33,34 @@ func (m msg) str(k string) string {
 // tclient is a simulated browser: it dials the WebSocket and buffers every
 // incoming frame on a channel so tests can assert on order.
 type tclient struct {
-	t    *testing.T
-	conn *websocket.Conn
-	in   chan msg
-	id   string // player ID from the welcome message
+	t       *testing.T
+	conn    *websocket.Conn
+	in      chan msg
+	id      string // player ID from the welcome message
+	welcome msg
 
-	mu  sync.Mutex
-	raw []string // every frame received, undecoded (for leak checks)
+	mu        sync.Mutex
+	raw       []string             // every frame received, undecoded (for leak checks)
+	closeCode websocket.StatusCode // close status once the connection ends
+}
+
+// closedWith waits for the server to close the connection and returns the
+// close status code (-1 if it ended without a close frame).
+func (c *tclient) closedWith() websocket.StatusCode {
+	c.t.Helper()
+	deadline := time.After(waitTimeout)
+	for {
+		select {
+		case _, ok := <-c.in:
+			if !ok {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				return c.closeCode
+			}
+		case <-deadline:
+			c.t.Fatal("connection not closed")
+		}
+	}
 }
 
 // rawFrames returns a copy of every frame received so far.
@@ -62,8 +83,8 @@ func newTestServer(t *testing.T, cfg room.Config) (*httptest.Server, *room.Hub) 
 func dial(t *testing.T, ts *httptest.Server, roomCode, name string, extra ...string) *tclient {
 	t.Helper()
 	c := dialRaw(t, ts, roomCode, name, extra...)
-	w := c.waitFor(room.OutWelcome)
-	c.id = w.str("you")
+	c.welcome = c.waitFor(room.OutWelcome)
+	c.id = c.welcome.str("you")
 	return c
 }
 
@@ -88,6 +109,9 @@ func dialRaw(t *testing.T, ts *httptest.Server, roomCode, name string, extra ...
 		for {
 			_, data, err := conn.Read(context.Background())
 			if err != nil {
+				c.mu.Lock()
+				c.closeCode = websocket.CloseStatus(err)
+				c.mu.Unlock()
 				return
 			}
 			c.mu.Lock()
