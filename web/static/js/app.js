@@ -182,6 +182,74 @@ function renderOverlay(st) {
   }
 }
 
+// ---------- round history ----------
+
+// The History panel lists the room's finished rounds, newest first, from
+// GET /api/rooms/{code}/history. It loads when opened and reloads when a
+// round ends while it is open. Everything is rendered with textContent:
+// names come from other players.
+const OUTCOME_LABEL = { win: "Won", loss: "Time's up", aborted: "Aborted" };
+let historyOpen = false;
+let historyReq = 0; // only the latest request may render
+
+function setHistoryOpen(open) {
+  historyOpen = open;
+  $("history-panel").classList.toggle("hidden", !open);
+  $("history-btn").setAttribute("aria-expanded", String(open));
+  if (open) {
+    loadHistory();
+    $("history-close").focus();
+  } else if (document.activeElement && $("history-panel").contains(document.activeElement)) {
+    $("history-btn").focus();
+  }
+}
+
+async function loadHistory() {
+  if (!historyOpen || !roomCode) return;
+  const req = ++historyReq;
+  try {
+    const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/history`, { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status === 429 ? "Too many requests – try again in a moment." : `Couldn't load history (${res.status}).`);
+    const data = await res.json();
+    if (req !== historyReq) return;
+    $("history-error").classList.add("hidden");
+    renderHistory(data.rounds || []);
+  } catch (err) {
+    if (req !== historyReq) return;
+    $("history-error").textContent = err instanceof TypeError ? "Couldn't load history (offline?)." : err.message;
+    $("history-error").classList.remove("hidden");
+  }
+}
+
+// hhmm formats a time as local 24-hour HH:MM.
+function hhmm(d) {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function renderHistory(rounds) {
+  const list = $("history-list");
+  list.replaceChildren();
+  $("history-empty").classList.toggle("hidden", rounds.length > 0);
+  for (const r of rounds) {
+    const li = el("li", "outcome-" + r.outcome);
+    const head = el("div", "hist-head");
+    head.append(el("span", "hist-round", `Round ${r.round}`), el("span", "hist-word", r.word), el("span", "badge " + r.outcome, OUTCOME_LABEL[r.outcome] || r.outcome));
+    const ended = new Date(r.endedAt);
+    if (!isNaN(ended)) {
+      const t = el("time", "", hhmm(ended));
+      t.dateTime = r.endedAt;
+      t.title = ended.toLocaleString();
+      head.append(t);
+    }
+    const artists = (r.artists || []).map((a) => a.name).join(" & ");
+    let detail = artists ? `Drawn by ${artists}` : "";
+    if (r.winner) detail += `${detail ? " · " : ""}${r.winner.name} guessed it`;
+    li.append(head);
+    if (detail) li.append(el("div", "hist-detail", detail));
+    list.appendChild(li);
+  }
+}
+
 // ---------- chat ----------
 
 // addMessage appends to the chat log, keeping it scrolled to the bottom
@@ -239,6 +307,7 @@ function handle(m) {
       break;
     case "round_over":
       lastResult = m;
+      loadHistory(); // the server records the round before announcing it
       break; // the state message that follows renders it
     case "stroke_start":
       board.start(m);
@@ -383,6 +452,7 @@ function setConnected(on) {
 
 function showJoin(error) {
   clearTimeout(reconnectTimer);
+  setHistoryOpen(false);
   me = "";
   $("game").classList.add("hidden");
   $("join").classList.remove("hidden");
@@ -407,6 +477,12 @@ $("join-form").addEventListener("submit", (e) => {
   const code = ($("join-room").value.trim() || randomCode()).toUpperCase();
   const s = loadSession(code);
   connect(code, name, s && s.name === name ? s.token : "");
+});
+
+$("history-btn").addEventListener("click", () => setHistoryOpen(!historyOpen));
+$("history-close").addEventListener("click", () => setHistoryOpen(false));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && historyOpen) setHistoryOpen(false);
 });
 
 $("chat-form").addEventListener("submit", (e) => {
