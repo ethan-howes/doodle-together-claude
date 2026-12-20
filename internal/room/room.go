@@ -9,6 +9,7 @@ import (
 	"github.com/coder/websocket"
 
 	"doodle-together/internal/game"
+	"doodle-together/internal/history"
 	"doodle-together/internal/words"
 )
 
@@ -43,6 +44,9 @@ type Config struct {
 	// NewWords creates each room's word source (default: a shuffled deck
 	// of the embedded list).
 	NewWords func() game.WordSource
+	// History receives a record of every finished round (default: an
+	// in-memory store). The hub's owner closes it after Hub.Shutdown.
+	History history.Store
 }
 
 // DefaultConfig returns production settings.
@@ -79,6 +83,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.ReconnectGrace <= 0 {
 		c.ReconnectGrace = 30 * time.Second
+	}
+	if c.History == nil {
+		c.History = history.NewMemory(history.Options{})
 	}
 	if c.NewWords == nil {
 		c.NewWords = func() game.WordSource { return words.NewDeck(words.List(), nil) }
@@ -142,8 +149,13 @@ type Room struct {
 	offline  map[string]time.Time // player ID -> when they disconnected
 
 	chatLimit map[string]*bucket // player ID -> chat rate limiter
-	stopping  bool               // server shutdown: exit the run loop
-	slow      []*client          // clients kicked for a full queue, removed after the current event
+
+	// Who played the current round, captured when it started, so its
+	// history record can name an artist who has since left.
+	roundArtists []history.Person
+	roundNames   map[string]string // player ID -> name at round start
+	stopping     bool              // server shutdown: exit the run loop
+	slow         []*client         // clients kicked for a full queue, removed after the current event
 }
 
 func newRoom(code string, cfg Config, hub *Hub) *Room {
