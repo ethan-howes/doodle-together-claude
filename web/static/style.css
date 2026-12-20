@@ -1,0 +1,40 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #eef1f6; color: #1d2433; }
+.hidden { display: none !important; }
+.screen { min-height: 100%; }
+#join { display: grid; place-items: center; padding: 1rem; }
+.card { background: #fff; padding: 2rem; border-radius: 12px; box-shadow: 0 4px 20px #0001; display: grid; gap: 1rem; width: min(360px, 100%); }
+.card h1 { margin: 0; text-align: center; }
+label { display: grid; gap: .3rem; font-size: .9rem; }
+input, button { font: inherit; padding: .5rem .7rem; border-radius: 8px; border: 1px solid #c8cfdc; }
+button { background: #3a6df0; color: #fff; border: none; cursor: pointer; }
+button:hover { background: #2c58cc; }
+button:disabled { background: #9aa8c7; cursor: default; }
+.error { color: #c62828; min-height: 1.2em; margin: 0; }
+
+.topbar { display: flex; gap: 1rem; align-items: center; padding: .6rem 1rem; background: #fff; box-shadow: 0 1px 4px #0001; }
+.status { margin-left: auto; font-size: .85rem; color: #6b7487; }
+.layout { display: grid; grid-template-columns: 220px 1fr; gap: 1rem; padding: 1rem; align-items: start; }
+.panel { background: #fff; border-radius: 10px; padding: .8rem; box-shadow: 0 1px 4px #0001; }
+.panel h2 { margin: 0 0 .5rem; font-size: 1rem; }
+.players ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .3rem; }
+.players li { display: flex; gap: .4rem; align-items: center; padding: .3rem .4rem; border-radius: 6px; }
+.players li.me { background: #eef3ff; }
+.players li.offline { opacity: .5; }
+.role { font-size: .75rem; padding: .05rem .4rem; border-radius: 999px; background: #e3e7ef; }
+.role.artist { background: #ffe1b3; }
+.role.guesser { background: #d4f0dc; }
+.score { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.stage { display: grid; gap: .5rem; }
+.toolbar { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; background: #fff; padding: .4rem .6rem; border-radius: 10px; }
+.toolbar label { display: flex; align-items: center; gap: .4rem; }
+.swatches { display: flex; gap: .25rem; }
+.swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px #c8cfdc; padding: 0; }
+.swatch.selected { box-shadow: 0 0 0 2px #1d2433; }
+#board { width: 100%; aspect-ratio: 4 / 3; background: #fff; border-radius: 10px; box-shadow: 0 1px 4px #0001; touch-action: none; display: block; }
+#board.can-draw { cursor: crosshair; }
+
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+}

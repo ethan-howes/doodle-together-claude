@@ -6,13 +6,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"doodle-together/internal/room"
 )
 
 func TestHealthAndIndex(t *testing.T) {
-	ts := httptest.NewServer(NewHandler())
+	ts := httptest.NewServer(NewHandler(room.NewHub(room.Config{})))
 	defer ts.Close()
 
-	for path, want := range map[string]string{"/healthz": "ok", "/": "Doodle Together"} {
+	for path, want := range map[string]string{"/healthz": "ok", "/": "Doodle Together", "/js/app.js": "WebSocket"} {
 		resp, err := http.Get(ts.URL + path)
 		if err != nil {
 			t.Fatal(err)

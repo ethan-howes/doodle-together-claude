@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"doodle-together/internal/room"
 	"doodle-together/internal/server"
 )
 
@@ -16,7 +17,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           server.NewHandler(),
+		Handler:           server.NewHandler(room.NewHub(room.DefaultConfig())),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Printf("doodle-together listening on %s", *addr)

@@ -5,8 +5,26 @@ Judgment calls I made while building autonomously, with the reasoning, so they c
 ## Tooling / workflow
 - **Module path** is `doodle-together` (not a `github.com/...` path), because I don't know the GitHub remote. Change it with `go mod edit -module` if the project gets published.
 - **Lint** is `go vet` + `gofmt -l`, because no third-party linter (golangci-lint/staticcheck) is installed and I didn't want to add tooling without asking.
-- **verify/review/docs agents:** the user's agents in `~/.claude/agents/` (`verify.md`, `review.md`, `docs.md`) don't load in this session (`Agent type 'verify' not found`). Their frontmatter has no `name:` field, which is the likely cause. Stand-ins:
-  - verify = I run `make verify` (build + go vet + gofmt + `go test -race`) and paste the output.
-  - review = a `general-purpose` subagent (Sonnet) given the exact `review.md` instructions.
-  - docs = I write doc comments myself as I go. A separate pass for a haiku-sized job didn't seem worth it.
-  Fix: add `name: verify` (etc.) to each file's frontmatter.
+- **verify/review/docs agents:** these didn't load at first (no `name:` frontmatter). For M0 I ran `make verify` by hand. The user fixed the frontmatter during M1, and from then on the real `verify`, `review` and `docs` agents are used.
+
+## Networking / canvas (M1–M2)
+- **Join uses query params** (`/ws?room=&name=[&token=]`) instead of a separate `join` message. The upgrade happens first and errors are sent as an `error` frame before closing, because browsers can't read the body of a failed HTTP upgrade.
+- **Room codes** are 1–12 ASCII letters/digits, case-insensitive (stored upper-case). Leaving the code blank on the join screen generates a 4-letter code.
+- **Display names** must be unique per room (case-insensitive). A duplicate is refused rather than silently renamed, so the player list stays unambiguous.
+- **Stroke IDs are `<playerID>:<seq>`, built by the server** from the sender's player ID. A client can only address its own strokes, so ownership is enforced by construction.
+- **The sender doesn't get its own stroke frames echoed back.** It already drew them locally. Its own `stroke_clear` *is* echoed, since that's the confirmation.
+- **"Clear" only clears your own strokes**, never your co-artist's. A shared "clear all" would let one artist wipe the other's work, which the spec rules out ("no stroke should silently overwrite … another artist's work").
+- **Stacking order = the order strokes started at the server.** Live incremental drawing can briefly layer overlapping simultaneous strokes differently, but any full redraw (resize, snapshot) uses the server order, so every client ends up identical.
+- **Limits:** 512 points/batch, 20k points/stroke, 5k strokes and 200k points per canvas, 8 concurrent strokes per player, 64 KB per frame. Points are clamped to [0,1] and must be exactly `[x,y]`.
+- **Slow clients:** the per-client queue holds 512 frames. A client that overflows it is disconnected (and treated like any other disconnect) instead of stalling the room.
+
+## Game rules (M3–M4)
+- **Starting:** a round needs 3+ *connected* players (2 artists + 1 guesser). The first round starts when a player presses **Start**, which avoids a surprise start while friends are still joining. After that, rounds follow automatically after a 6s results screen, as long as there are still enough players. Otherwise the game returns to the lobby.
+- **Artists per round:** always 2, even with more players (the spec says "at least 2"). Everyone else guesses.
+- **Rotation:** round *k*'s artists are the 2 connected players starting at offset `2k mod n` in join order. Within *n* rounds, everyone is both artist and guesser, for any *n* ≥ 3 (tested for 3–9). Joins and leaves shift the rotation, which is acceptable.
+- **Mid-round joiners** become guessers immediately and can score.
+- **Typo tolerance:** after normalizing (lower-case, punctuation stripped, whitespace/hyphen/underscore collapsed), use Levenshtein distance: 0 edits for words ≤3 letters, 1 for 4–7, 2 for 8+. One edit beyond that gets a private "close!" hint, for words of 4+ letters only.
+- **Close guesses aren't shown to other players** (only to the guesser, with the hint), because a near-miss would leak most of the word. Ordinary wrong guesses are shown as chat. A correct guess is never shown; everyone sees "X guessed it!" instead.
+- **Artists can chat**, but a message that contains the word (or a typo-tolerant match for it) is blocked with a private notice.
+- **Scoring:** +100 for the guesser who's right, +50 for each artist on a win, nothing on a timeout. Artists who are briefly disconnected still get their points.
+- **A guess arriving after the deadline** can't win. The round expires as a loss first.
