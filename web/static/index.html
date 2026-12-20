@@ -42,13 +42,15 @@
         </div>
         <div class="canvas-wrap">
           <canvas id="board"></canvas>
-          <aside id="history-panel" class="history-drawer hidden" role="dialog" aria-labelledby="history-title">
+          <aside id="history-panel" class="history-drawer hidden" aria-labelledby="history-title">
             <header>
               <h2 id="history-title">Round history</h2>
               <button id="history-close" type="button" class="link-btn" aria-label="Close history">✕</button>
             </header>
-            <p id="history-empty" class="muted">No rounds played yet</p>
-            <p id="history-error" class="error hidden" role="alert"></p>
+            <p id="history-empty" class="muted hidden">No rounds played yet</p>
+            <p id="history-loading" class="muted hidden">Loading…</p>
+            <p id="history-error" class="error hidden" role="alert"><span id="history-error-text"></span>
+              <button id="history-retry" type="button" class="link-btn">Retry</button></p>
             <ol id="history-list"></ol>
           </aside>
           <div id="overlay" class="overlay hidden">

@@ -65,3 +65,39 @@ test('names are rendered as text, not HTML', async ({ browser, baseURL }) => {
     await closeAll(players);
   }
 });
+
+test('a failed load shows an error (not "no rounds"), never stale rows, and can be retried', async ({ browser, baseURL }) => {
+  const room = uniqueRoom('USD');
+  const players = await joinPlayers(browser, baseURL, room, ['Ann', 'Bob', 'Cat']);
+  try {
+    const r = await startGame(players);
+    await winRound(players, r);
+    const page = players[2].page;
+    const btn = page.locator('#history-btn');
+    await btn.click();
+    await expect(page.locator('#history-list li')).toHaveCount(1);
+    await expect(btn).toHaveAttribute('aria-expanded', 'true');
+    await page.locator('#history-close').click();
+    await expect(btn).toHaveAttribute('aria-expanded', 'false');
+    await expect(btn).toBeFocused(); // focus returns to the toggle
+
+    // The API starts failing: reopening must not show the old rows or the
+    // empty message, only an error with a working Retry.
+    let fail = true;
+    await page.route('**/api/rooms/*/history', (route) =>
+      fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }) : route.continue());
+    await btn.click();
+    await expect(page.locator('#history-error')).toBeVisible();
+    await expect(page.locator('#history-error')).toContainText('error 500');
+    await expect(page.locator('#history-list li')).toHaveCount(0);
+    await expect(page.locator('#history-empty')).toBeHidden();
+
+    fail = false;
+    await page.locator('#history-retry').click();
+    await expect(page.locator('#history-list li')).toHaveCount(1);
+    await expect(page.locator('#history-error')).toBeHidden();
+    await expect(page.locator('#history-list li').first()).toContainText(r.word);
+  } finally {
+    await closeAll(players);
+  }
+});
