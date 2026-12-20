@@ -81,7 +81,7 @@ PRD: `tasks/prd-round-history.md` (approved 2026-12-20). Integration branch: `st
 | H1 | Playwright harness, test-only timing flags, failing specs | `milestone/e2e-harness` | US-001..US-004 (specs) | done (PR #1) |
 | H2 | `internal/history` store: memory + JSONL file, retention, compaction, flush on close | `milestone/history-store` | US-002 | done (PR #2) |
 | H3 | Wire history into game/room, `/api/rooms/{code}/history`, `-history-file` flag | `milestone/history-wiring` | US-001, US-002, US-003 | done (PR #3) |
-| H4 | In-game History panel | `milestone/history-ui` | US-004 | todo |
+| H4 | In-game History panel | `milestone/history-ui` | US-004 | done (PR #4) |
 
 ### H1: e2e harness
 - Add Playwright (`package.json`, `playwright.config.js`) in the repo root. Specs go in `e2e/*.spec.js`, next to the existing chromedp Go test.

@@ -51,7 +51,7 @@ Player `id`s (`p1`, `p2`…) are only meaningful within one record: a room that 
 - The API rate limit (10 requests/s, burst 50) is per client IPv4 address or IPv6 `/64`. It deliberately ignores `X-Forwarded-For`, which clients can forge, so behind a reverse proxy every player shares one limit. In that case, rate-limit `/api/` at the proxy instead.
 - Anyone who knows or guesses a room code can read its history (as anyone can join it), and a group that reuses an old code sees the earlier group's rounds. Pick a less guessable code for private games.
 
-The in-game **History** button (top bar) opens a panel that lists the room's rounds in the same order.
+The in-game **History** button (top bar) opens a panel listing the room's rounds, newest first. Each row shows the round number, the word, the outcome (Won, Time's up or Aborted), the local time it ended, who drew it, and who guessed it (won rounds only). The panel updates live when a round ends while it is open, and closes with ✕ or Escape.
 
 ## Test it
 
@@ -75,6 +75,7 @@ What the tests cover:
 | Refresh or drop mid-round, then rejoin the same seat | `integration/reconnect_test.go`, `e2e/browser_test.go` |
 | Rate limits, room/server caps, graceful shutdown | `integration/limits_test.go`, `internal/room/ratelimit_test.go` |
 | A full game in real browsers (two rounds, simultaneous drawing, refresh) | `e2e/browser_test.go` |
+| Round history: recording, survival across restart, the history API, and the History panel | `e2e/US-001-*.spec.js` through `e2e/US-004-*.spec.js` (Playwright, `npx playwright test`) |
 
 ## Design in one paragraph
 

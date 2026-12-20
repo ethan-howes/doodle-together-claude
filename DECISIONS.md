@@ -94,3 +94,10 @@ PRD clarifying questions, answered by me because the user was away:
   - Record names come from the round-start snapshot, and points tie-break by name, then ID.
   - `hub.Shutdown` timing out now logs that late rounds may be missing from history. Waiting longer would hold up the process exit, which isn't worth it for a few records.
   - Player IDs in records are per room instance. The README says to use names; the UI never uses IDs.
+- **History panel UX (H4 review follow-ups).**
+  - The panel is a non-modal drawer, so opening it doesn't take focus away from chat. On desktop it sits above the results overlay on purpose: right after a round is when people look at it, and ✕ or Escape is one click away. Up to 980px wide it becomes a bottom sheet (65vh), because the canvas there is too short for a side drawer.
+  - It refetches after a reconnect, in case a round ended during the gap.
+  - It never shows another room's rows, even while loading.
+  - On failure it shows an error with Retry instead of "No rounds played yet".
+  - Times stay `HH:MM` as the PRD says, with the full date in the tooltip and `aria-label`, since rows can be from other days now that history survives restarts.
+- **Not done, suggested follow-up: security headers on static files** (CSP `default-src 'self'`, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: no-referrer`). Raised by the H4 audit as pre-existing and low severity. The page has no inline scripts or styles, so a strict CSP should be a small middleware. I left it out of this feature to keep scope.
