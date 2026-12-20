@@ -72,8 +72,8 @@ type Store interface {
 
 // Options tunes retention. Zero values mean the defaults.
 type Options struct {
-	PerRoom  int
-	MaxRooms int
+	PerRoom  int // rounds kept per room; <= 0 means DefaultPerRoom
+	MaxRooms int // rooms kept; <= 0 means DefaultMaxRooms
 }
 
 func (o Options) withDefaults() Options {

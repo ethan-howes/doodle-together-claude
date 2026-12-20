@@ -15,7 +15,8 @@ import (
 
 // queueSize is how many records may wait for the writer goroutine. A room
 // produces at most one record per round, so this is never reached in
-// practice; past it, records are kept in memory but not written.
+// practice. Past it, Append drops the record from the file (it stays in
+// memory for List), so it is lost on restart.
 const queueSize = 1024
 
 // maxLine bounds one JSON line when loading; longer lines are skipped.
@@ -30,17 +31,20 @@ type File struct {
 	path string
 	logf func(format string, args ...any)
 
-	mu      sync.Mutex // orders Append's memory insert + enqueue; guards closed
+	// mu is held across Append's memory insert and enqueue, so the queue
+	// receives records in seq order. written depends on that order. It also
+	// guards closed, so no send can race with close(queue).
+	mu      sync.Mutex
 	closed  bool
 	queue   chan entry
 	done    chan struct{}
-	closeMu sync.Mutex
-	err     error // result of the writer, returned by Close
+	closeMu sync.Mutex // serialises Close calls
+	err     error      // result of the writer, returned by Close
 
 	// Owned by the writer goroutine (and OpenFile before it starts).
 	f       *os.File
 	lines   int    // lines in the file
-	written uint64 // highest seq written to the file
+	written uint64 // highest seq in a synced batch; every queued record up to it is on disk
 }
 
 // OpenFile loads path (creating it if missing) and returns a store that
@@ -107,7 +111,10 @@ func (s *File) load() (dirty bool, err error) {
 		case err != nil && !eof:
 			return false, fmt.Errorf("history: read %s: %w", s.path, err)
 		case eof:
-			dirty = true // no trailing newline: the last write was cut short
+			// No trailing newline: the last write was cut short. Appending
+			// now would fuse the next record onto this partial line, so the
+			// file must be rewritten first.
+			dirty = true
 		}
 		if len(bytes.TrimSpace(line)) > 0 {
 			var rec Record
@@ -161,6 +168,12 @@ func valid(r Record) bool {
 }
 
 // Append implements Store. It never blocks on I/O.
+//
+// The record is added to memory and enqueued under s.mu, so queue order
+// matches seq order. The writer relies on that: it sets written to the last
+// seq it wrote, which is only safe if no lower seq is still queued. If the
+// store is closed, or the queue is full, the record is kept in memory only
+// and logged.
 func (s *File) Append(r Record) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -184,7 +197,8 @@ func (s *File) Append(r Record) {
 func (s *File) List(room string, limit int) []Record { return s.mem.List(room, limit) }
 
 // Close stops accepting writes, flushes queued records to disk and closes
-// the file. Later calls return the first call's result.
+// the file. Records appended after Close stay in memory only. Later calls
+// return the first call's result.
 func (s *File) Close() error {
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()
@@ -286,6 +300,10 @@ func (s *File) needsCompaction() bool {
 
 // compact atomically replaces the file with just the retained records that
 // have already been written (queued ones are appended afterwards as usual).
+//
+// Only seq <= written is snapshotted. Records above that are still in the
+// queue and the writer appends them to the new file afterwards. Including
+// them here would write each one twice.
 func (s *File) compact() error {
 	recs := s.mem.snapshot(s.written)
 	dir := filepath.Dir(s.path)
