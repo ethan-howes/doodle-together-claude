@@ -83,11 +83,13 @@ type Player struct {
 
 // RoundResult summarizes a finished round.
 type RoundResult struct {
-	Round    int
-	Outcome  Outcome
-	Word     string
-	WinnerID string         // guesser who got it (win only)
-	Points   map[string]int // points awarded this round, by player ID
+	Round     int
+	Outcome   Outcome
+	Word      string
+	WinnerID  string         // guesser who got it (win only)
+	Points    map[string]int // points awarded this round, by player ID
+	StartedAt time.Time      // when the round started
+	EndedAt   time.Time      // when it was won, ran out or was aborted
 }
 
 // GuessOutcome reports what a chat message did.
@@ -119,6 +121,7 @@ type Game struct {
 	round    int       // rounds started so far
 	rotation int       // rotation offset counter
 	word     string
+	started  time.Time // when the current (or last) round started
 	deadline time.Time // end of round (Playing) or of intermission (RoundOver)
 	last     *RoundResult
 }
@@ -266,6 +269,7 @@ func (g *Game) StartRound(now time.Time) error {
 	g.round++
 	g.word = g.cfg.Words.Next()
 	g.phase = PhasePlaying
+	g.started = now
 	g.deadline = now.Add(g.cfg.RoundDuration)
 	return nil
 }
@@ -326,7 +330,8 @@ func (g *Game) expire(now time.Time) *RoundResult {
 // On a win, the guesser and every artist of the round score, including an
 // artist who is briefly disconnected.
 func (g *Game) endRound(outcome Outcome, winner string, now time.Time) *RoundResult {
-	res := &RoundResult{Round: g.round, Outcome: outcome, Word: g.word, WinnerID: winner, Points: map[string]int{}}
+	res := &RoundResult{Round: g.round, Outcome: outcome, Word: g.word, WinnerID: winner, Points: map[string]int{},
+		StartedAt: g.started, EndedAt: now}
 	if outcome == OutcomeWin {
 		for _, p := range g.players {
 			switch {

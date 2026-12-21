@@ -93,3 +93,26 @@ button:disabled { background: #9aa8c7; cursor: default; }
   .swatch { width: 34px; height: 34px; }
   .toolbar button, #chat-form button { min-height: 40px; }
 }
+
+/* round history drawer (over the canvas, so the drawing area keeps its size) */
+.history-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(320px, 100%); z-index: 2; background: #fff; border-radius: 10px; box-shadow: -4px 0 24px #0002; display: flex; flex-direction: column; padding: .8rem; gap: .4rem; }
+.history-drawer header { display: flex; justify-content: space-between; align-items: center; }
+.history-drawer h2 { margin: 0; font-size: 1rem; }
+.history-drawer p { margin: 0; }
+#history-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: grid; gap: .4rem; align-content: start; min-height: 0; }
+#history-list li { border: 1px solid #e3e7ef; border-radius: 8px; padding: .4rem .55rem; display: grid; gap: .15rem; overflow-wrap: anywhere; }
+.hist-head { display: flex; flex-wrap: wrap; gap: .2rem .5rem; align-items: baseline; }
+.hist-round { font-weight: 700; }
+.hist-word { font-weight: 700; }
+.hist-head time { margin-left: auto; color: #6b7487; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.hist-detail { color: #4a5368; font-size: .85rem; }
+.badge { font-size: .7rem; padding: .05rem .45rem; border-radius: 999px; background: #e3e7ef; white-space: nowrap; }
+.badge.win { background: #d4f0dc; color: #1b5e20; }
+.badge.loss { background: #ffe1b3; color: #7a4a00; }
+.badge.aborted { background: #e3e7ef; color: #4a5368; }
+.badge.unknown { background: #e3e7ef; color: #4a5368; }
+/* On narrow screens the canvas is short, so the panel becomes a bottom
+   sheet over the page (above the sticky top bar). */
+@media (max-width: 980px) {
+  .history-drawer { position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 65vh; z-index: 10; border-radius: 14px 14px 0 0; box-shadow: 0 -6px 30px #0003; }
+}

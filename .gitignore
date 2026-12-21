@@ -2,3 +2,12 @@
 /doodle-together
 *.test
 *.out
+
+# Playwright
+/node_modules/
+/.e2e-bin/
+/test-results/
+/playwright-report/
+
+# round history written by a local server
+/data/

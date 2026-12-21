@@ -69,3 +69,35 @@ At the end of each milestone: run `verify` (build, `go vet`, `go test -race ./..
 
 ## Next step after approval
 Write this plan verbatim to `PLAN.md` in the repo root. Then stop and wait for go-ahead on M0. Don't commit, since nothing has been verified yet; I'll ask whether to commit `PLAN.md` together with `doodle-spec.md`.
+
+---
+
+# Feature 2: Round-history persistence
+
+PRD: `tasks/prd-round-history.md` (approved 2026-12-20). Integration branch: `staging`. One branch per milestone (`milestone/<name>`), each merged into `staging` via PR after verify + review.
+
+| # | Milestone | Branch | User stories | Status |
+|---|-----------|--------|--------------|--------|
+| H1 | Playwright harness, test-only timing flags, failing specs | `milestone/e2e-harness` | US-001..US-004 (specs) | done (PR #1) |
+| H2 | `internal/history` store: memory + JSONL file, retention, compaction, flush on close | `milestone/history-store` | US-002 | done (PR #2) |
+| H3 | Wire history into game/room, `/api/rooms/{code}/history`, `-history-file` flag | `milestone/history-wiring` | US-001, US-002, US-003 | done (PR #3) |
+| H4 | In-game History panel | `milestone/history-ui` | US-004 | done (PR #4) |
+
+### H1: e2e harness
+- Add Playwright (`package.json`, `playwright.config.js`) in the repo root. Specs go in `e2e/*.spec.js`, next to the existing chromedp Go test.
+- Add server flags `-round` and `-intermission` (durations) so specs can play short rounds.
+- Write one spec per user story. The specs fail until H3/H4 land.
+
+### H2: history store
+- `history.Record`, `Store` interface, `NewMemory`, `OpenFile`. The file store's writer goroutine is fed by a buffered channel.
+- Unit tests: retention, newest-first ordering, room case-insensitivity, reload across instances, corrupt trailing line, compaction, idempotent Close, `-race` concurrency.
+
+### H3: wiring
+- `game.RoundResult` gains `StartedAt`/`EndedAt`. The room snapshots the artists at round start and appends a record in `roundEnded`.
+- `room.Config.History` and `Hub.History()`. `GET /api/rooms/{code}/history?limit=N`.
+- The `-history-file` flag (default `data/history.jsonl`) closes the store after `hub.Shutdown`. `data/` is gitignored.
+- Playwright `webServer` passes a throwaway `-history-file` (H1 review finding #1; it can't be added before the flag exists).
+- Integration tests for win, loss and abort records, no duplicate on resume, and the API (400/empty/limit).
+
+### H4: UI
+- A History button in the top bar, and a panel (drawer over the canvas) loaded from the API, refreshed on `round_over`. Escape closes it. Text is rendered with `textContent` only.

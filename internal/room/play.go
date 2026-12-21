@@ -1,15 +1,18 @@
 package room
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"doodle-together/internal/game"
+	"doodle-together/internal/history"
 )
 
 // This file connects the room's event loop to the game state machine:
@@ -201,8 +204,19 @@ func (r *Room) advanceAt(now time.Time) bool {
 }
 
 // roundStarted clears the canvas and tells everyone their new role (and the
-// artists the word).
+// artists the word). It also captures the round's artists and every
+// player's name now, not when the round ends: an artist who leaves
+// mid-round is already gone from the game by then, but must still be
+// named in the history record.
 func (r *Room) roundStarted() {
+	r.roundArtists = nil
+	r.roundNames = map[string]string{}
+	for _, p := range r.game.Players() {
+		r.roundNames[p.ID] = p.Name
+		if p.Role == game.RoleArtist {
+			r.roundArtists = append(r.roundArtists, history.Person{ID: p.ID, Name: p.Name})
+		}
+	}
 	r.canvas.Reset()
 	r.broadcast(Snapshot{Type: OutSnapshot, Strokes: []Stroke{}}, "")
 	r.broadcastState()
@@ -211,12 +225,55 @@ func (r *Room) roundStarted() {
 
 // roundEnded finishes in-flight strokes and reveals the word to everyone.
 // The drawing stays on screen during the intermission.
+//
+// This is the one place every round end (win, timeout, abort) passes
+// through, exactly once per round, so it is where the round is recorded
+// in history. (A resuming player is re-sent round_over by resume, which
+// doesn't come through here.) The record is appended before round_over is
+// broadcast, so a client that fetches history on round_over always finds
+// the round; Append never blocks, so this doesn't delay the broadcast.
 func (r *Room) roundEnded(res *game.RoundResult) {
 	for _, p := range r.game.Players() {
 		r.endStrokes(p.ID)
 	}
+	r.cfg.History.Append(r.historyRecord(res))
 	r.broadcast(r.roundOverMsg(res), "")
 	r.lastPhase = r.game.Phase()
+}
+
+// historyRecord describes a finished round for the history store. Points
+// are listed highest first, then by name, then by ID. Names come from the
+// round-start snapshot, so they match the artists list; the live game is
+// only a fallback.
+func (r *Room) historyRecord(res *game.RoundResult) history.Record {
+	name := func(id string) string {
+		if n, ok := r.roundNames[id]; ok {
+			return n
+		}
+		p, _ := r.game.Player(id)
+		return p.Name
+	}
+	rec := history.Record{
+		Room:       r.Code,
+		Round:      res.Round,
+		Word:       res.Word,
+		Outcome:    string(res.Outcome),
+		StartedAt:  res.StartedAt,
+		EndedAt:    res.EndedAt,
+		DurationMs: res.EndedAt.Sub(res.StartedAt).Milliseconds(),
+		Artists:    append([]history.Person{}, r.roundArtists...),
+		Points:     []history.Award{},
+	}
+	if res.WinnerID != "" {
+		rec.Winner = &history.Person{ID: res.WinnerID, Name: name(res.WinnerID)}
+	}
+	for id, pts := range res.Points {
+		rec.Points = append(rec.Points, history.Award{ID: id, Name: name(id), Points: pts})
+	}
+	slices.SortFunc(rec.Points, func(a, b history.Award) int {
+		return cmp.Or(cmp.Compare(b.Points, a.Points), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
+	return rec
 }
 
 // roundOverMsg describes a finished round.

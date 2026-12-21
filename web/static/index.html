@@ -22,6 +22,7 @@
     <header class="topbar">
       <span class="room">Room <b id="room-code"></b>
         <button id="copy-link" type="button" class="link-btn" title="Copy invite link">Copy invite link</button>
+        <button id="history-btn" type="button" class="link-btn" aria-expanded="false" aria-controls="history-panel">History</button>
       </span>
       <span id="word" class="word" aria-live="polite"></span>
       <span id="timer" class="timer" aria-label="time left"></span>
@@ -41,6 +42,19 @@
         </div>
         <div class="canvas-wrap">
           <canvas id="board"></canvas>
+          <aside id="history-panel" class="history-drawer hidden" aria-labelledby="history-title">
+            <header>
+              <h2 id="history-title">Round history</h2>
+              <button id="history-close" type="button" class="link-btn" aria-label="Close history">✕</button>
+            </header>
+            <p id="history-empty" class="muted hidden">No rounds played yet</p>
+            <p id="history-loading" class="muted hidden">Loading…</p>
+            <div id="history-error" class="hidden">
+              <p id="history-error-text" class="error" role="alert"></p>
+              <button id="history-retry" type="button" class="link-btn">Retry</button>
+            </div>
+            <ol id="history-list"></ol>
+          </aside>
           <div id="overlay" class="overlay hidden">
             <div class="overlay-card">
               <h2 id="overlay-title"></h2>

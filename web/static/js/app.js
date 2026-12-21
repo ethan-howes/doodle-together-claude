@@ -182,6 +182,104 @@ function renderOverlay(st) {
   }
 }
 
+// ---------- round history ----------
+
+// The History panel lists the room's finished rounds, newest first, from
+// GET /api/rooms/{code}/history. It fetches on open, whenever a round ends
+// while it is open, and after a reconnect (a round may have ended during
+// the gap). Text is always set with textContent (never HTML) because names
+// and words come from other players. It is a non-modal panel: opening it
+// doesn't move focus, so typing in chat isn't interrupted.
+const OUTCOME_LABEL = { win: "Won", loss: "Time's up", aborted: "Aborted" };
+let historyOpen = false;
+let historyReq = 0; // bumped to cancel: only the latest request may render
+let historyRoom = ""; // room whose rounds the list currently shows
+
+// setHistoryOpen shows or hides the panel. On close, focus returns to the
+// History button if it was inside the panel (unless restoreFocus is false,
+// e.g. when the whole game screen is being hidden).
+function setHistoryOpen(open, restoreFocus = true) {
+  historyOpen = open;
+  $("history-panel").classList.toggle("hidden", !open);
+  $("history-btn").setAttribute("aria-expanded", String(open));
+  if (open) {
+    loadHistory();
+    return;
+  }
+  historyReq++; // drop any response still in flight
+  if (restoreFocus && $("history-panel").contains(document.activeElement)) $("history-btn").focus();
+}
+
+// showHistoryStatus shows exactly one of: the list (or the empty message
+// when it has no rows), a loading note, or an error with a retry button.
+function showHistoryStatus(status, message = "") {
+  const rows = $("history-list").children.length;
+  $("history-empty").classList.toggle("hidden", status !== "ready" || rows > 0);
+  $("history-loading").classList.toggle("hidden", status !== "loading");
+  $("history-error").classList.toggle("hidden", status !== "error");
+  $("history-error-text").textContent = message;
+}
+
+async function loadHistory() {
+  if (!historyOpen || !roomCode) return;
+  const req = ++historyReq;
+  if (historyRoom !== roomCode) {
+    // Never show another room's rounds, not even while loading.
+    $("history-list").replaceChildren();
+    historyRoom = roomCode;
+  }
+  if (!$("history-list").children.length) showHistoryStatus("loading");
+  let rounds;
+  try {
+    const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/history`, { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status === 429 ? "Too many requests – try again in a moment." : `Couldn't load history (error ${res.status}).`);
+    rounds = (await res.json()).rounds;
+    if (!Array.isArray(rounds)) throw new SyntaxError("bad response");
+  } catch (err) {
+    if (req !== historyReq) return;
+    const msg = err instanceof TypeError ? "Couldn't load history – are you offline?" :
+      err instanceof SyntaxError ? "Couldn't load history (unexpected response)." : err.message;
+    $("history-list").replaceChildren(); // don't pass off old rows as current
+    showHistoryStatus("error", msg);
+    return;
+  }
+  if (req !== historyReq) return;
+  renderHistory(rounds);
+  showHistoryStatus("ready");
+}
+
+// hhmm formats a time as local 24-hour HH:MM.
+function hhmm(d) {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function renderHistory(rounds) {
+  const list = $("history-list");
+  list.replaceChildren();
+  for (const r of rounds) {
+    const outcome = Object.hasOwn(OUTCOME_LABEL, r.outcome) ? r.outcome : "unknown";
+    const li = el("li");
+    const head = el("div", "hist-head");
+    head.append(el("span", "hist-round", `Round ${r.round}`), el("span", "hist-word", r.word), el("span", "badge " + outcome, OUTCOME_LABEL[outcome] || "?"));
+    const ended = new Date(r.endedAt);
+    if (!isNaN(ended) && ended.getFullYear() > 2000) {
+      // HH:MM on screen; the full date for tooltips and screen readers
+      // (history survives restarts, so rows may be from other days).
+      const t = el("time", "", hhmm(ended));
+      t.dateTime = r.endedAt;
+      t.title = ended.toLocaleString();
+      t.setAttribute("aria-label", ended.toLocaleString());
+      head.append(t);
+    }
+    const artists = (Array.isArray(r.artists) ? r.artists : []).map((a) => a.name).join(" & ");
+    let detail = artists ? `Drawn by ${artists}` : "";
+    if (r.winner) detail += `${detail ? " · " : ""}${r.winner.name} guessed it`;
+    li.append(head);
+    if (detail) li.append(el("div", "hist-detail", detail));
+    list.appendChild(li);
+  }
+}
+
 // ---------- chat ----------
 
 // addMessage appends to the chat log, keeping it scrolled to the bottom
@@ -220,6 +318,7 @@ function handle(m) {
         systemLine("blocked", "You were away too long, so you've rejoined as a new player.");
       }
       $("room-code").textContent = m.room;
+      loadHistory(); // if open: catch up on rounds that ended while we were away
       $("join").classList.add("hidden");
       $("game").classList.remove("hidden");
       history.replaceState(null, "", `?room=${encodeURIComponent(m.room)}`);
@@ -239,6 +338,7 @@ function handle(m) {
       break;
     case "round_over":
       lastResult = m;
+      loadHistory(); // the server records the round before announcing it
       break; // the state message that follows renders it
     case "stroke_start":
       board.start(m);
@@ -383,6 +483,7 @@ function setConnected(on) {
 
 function showJoin(error) {
   clearTimeout(reconnectTimer);
+  setHistoryOpen(false, false);
   me = "";
   $("game").classList.add("hidden");
   $("join").classList.remove("hidden");
@@ -407,6 +508,13 @@ $("join-form").addEventListener("submit", (e) => {
   const code = ($("join-room").value.trim() || randomCode()).toUpperCase();
   const s = loadSession(code);
   connect(code, name, s && s.name === name ? s.token : "");
+});
+
+$("history-btn").addEventListener("click", () => setHistoryOpen(!historyOpen));
+$("history-close").addEventListener("click", () => setHistoryOpen(false));
+$("history-retry").addEventListener("click", () => loadHistory());
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && historyOpen && !e.defaultPrevented && !e.isComposing) setHistoryOpen(false);
 });
 
 $("chat-form").addEventListener("submit", (e) => {
